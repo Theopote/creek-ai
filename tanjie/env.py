@@ -285,23 +285,71 @@ class GridWorldEnv:
         obj.x, obj.y = nx, ny
         return True
 
-    def _collapse(self, firings: list[str]) -> None:
-        """R3 支撑倒塌：上方物体下落至支撑或地面，可连锁。"""
+    def _supporters(self) -> dict[int, Optional[int]]:
+        """每物体正下方支撑者 id（同列 y+1、未被拿起），无则 None。"""
+        out: dict[int, Optional[int]] = {}
+        for o in self.objects:
+            sup = None
+            if not o.held:
+                for q in self.objects:
+                    if q.id != o.id and not q.held and q.x == o.x \
+                            and q.y == o.y + 1:
+                        sup = q.id
+                        break
+            out[o.id] = sup
+        return out
+
+    def _collapse(self, firings: list[str],
+                  before_supporters: Optional[dict] = None) -> None:
+        """R3 支撑倒塌：失去支撑的物体下落至支撑或地面，可连锁。
+
+        结算两类：本步失去支撑者，及同列下方有支撑物但留有间隙者
+        （间隙闭合，A-R3-02/B-04/B-12）；初始悬空且同列下方无物
+        者不落（A-R3-04 负对照）。旧实现要求同列下方仍有
+        物体才下落，唯一支撑被 push 移走后上层悬空不落（A-R3-05
+        偏差），现按动作前支撑快照判定失去支撑。
+        """
         if not self._active_rules("R3"):
             return
+        if before_supporters is None:
+            affected = {o.id for o in self.objects if not o.held
+                        and o.y < GRID - 1
+                        and not self._occupied(o.x, o.y + 1, ignore_id=o.id)
+                        and any(q.x == o.x and q.y > o.y and not q.held
+                               for q in self.objects)}
+        else:
+            affected = set()
+            for o in self.objects:
+                if o.held or o.y >= GRID - 1:
+                    continue
+                sup_id = before_supporters.get(o.id)
+                if sup_id is not None:
+                    sup = self._obj(sup_id)
+                    if sup is None or sup.held or sup.x != o.x \
+                            or sup.y != o.y + 1:
+                        affected.add(o.id)
+                elif not self._occupied(o.x, o.y + 1, ignore_id=o.id) \
+                        and any(q.x == o.x and q.y > o.y and not q.held
+                                for q in self.objects):
+                    affected.add(o.id)  # 间隙闭合：下方有支撑物未紧贴
+            # 上方支撑链随失去支撑者一并倒塌（链式）
+            grew = True
+            while grew:
+                grew = False
+                for o in self.objects:
+                    if o.id not in affected and not o.held \
+                            and before_supporters.get(o.id) in affected:
+                        affected.add(o.id)
+                        grew = True
         moved = True
         guard = 0
         while moved and guard < 100:
             moved = False
             guard += 1
             for o in sorted(self.objects, key=lambda v: -v.y):
-                if o.held or o.y >= GRID - 1:
+                if o.id not in affected or o.held or o.y >= GRID - 1:
                     continue
-                # 仅当其正下方曾有支撑（同列下方有物体但非紧贴）或悬空且下方为空时下落
-                below_occupied = self._occupied(o.x, o.y + 1, ignore_id=o.id)
-                has_support_below = any(
-                    p.x == o.x and p.y > o.y and not p.held for p in self.objects)
-                if not below_occupied and has_support_below:
+                if not self._occupied(o.x, o.y + 1, ignore_id=o.id):
                     o.y += 1
                     moved = True
                     firings.append("R3")
@@ -462,11 +510,10 @@ class GridWorldEnv:
         if action.type == "lift":
             if obj.held:
                 return "already_held"
-            # 协议冲突记录：1.2「推被压物体」非法与 2.1 R3「支撑物被 lift/push
-            # 离开时上方下落」矛盾。初稿按 R3 优先：允许移走支撑物触发倒塌。
-            # TODO: 协议冻结前裁决。
+            # 支撑者可 lift 移走，触发 R3 倒塌（协议 1.2）
+            before = self._supporters()
             obj.held = True
-            self._collapse(firings)
+            self._collapse(firings, before)
             self._check_r4(firings)
             return None
         if action.type == "drop":
@@ -477,8 +524,9 @@ class GridWorldEnv:
             cx, cy = action.cell
             if not (0 <= cx < GRID and 0 <= cy < GRID) or self._occupied(cx, cy):
                 return "cell_occupied"
+            before = self._supporters()
             obj.x, obj.y, obj.held = cx, cy, False
-            self._collapse(firings)
+            self._collapse(firings, before)
             self._check_r4(firings)
             return None
         if action.type == "toggle":
@@ -505,7 +553,17 @@ class GridWorldEnv:
         dx, dy = action.direction
         if abs(dx) + abs(dy) != 1:
             return "invalid_direction"
-        # 同上：允许 push 支撑物离开以触发 R3（协议冲突，待裁决）
+        # 被压者不可推（协议 1.2）：上方有压载且自身被下方支撑
+        # 夹住时 push 非法（扣 1、状态不变）；底层支撑者（下方无
+        # 支撑物，如贴地基座）可移，移走触发 R3 倒塌（A-R3-05/06）。
+        load_above = self._occupied(obj.x, obj.y - 1, ignore_id=obj.id) \
+            if obj.y > 0 else False
+        supported_below = self._occupied(obj.x, obj.y + 1,
+                                         ignore_id=obj.id) \
+            if obj.y < GRID - 1 else False
+        if load_above and supported_below:
+            return "object_pressed"
+        before = self._supporters()
         nx, ny = obj.x + dx, obj.y + dy
         if not (0 <= nx < GRID and 0 <= ny < GRID):
             return "push_out_of_bounds"
@@ -529,7 +587,7 @@ class GridWorldEnv:
         if not moved_ids:
             return None  # 被阻挡：代价照付，无位移
         # R3 支撑倒塌（支撑物离开后）
-        self._collapse(firings)
+        self._collapse(firings, before)
         # R6 链式触发
         self._chain_propagate(moved_ids, dx, dy, firings, flags)
         # R2 联动：同色/同隐藏类别同步同向移动 1 格

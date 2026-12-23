@@ -15,18 +15,18 @@
    "object": 1,
    "pos": [
     5,
-    8
+    9
    ]
   },
   {
    "check": "event_fired",
    "kind": "structure",
    "rule_type": "R3",
-   "times": 0
+   "times": 1
   },
   {
    "check": "object_count_in_layer",
-   "count": 1,
+   "count": 2,
    "kind": "structure",
    "layer": "ground"
   },
@@ -43,6 +43,6 @@
    "value": 3
   }
  ],
- "expectation_version": "golden-v1",
+ "expectation_version": "golden-v1.1",
  "scenario_id": "A-R3-05"
 }

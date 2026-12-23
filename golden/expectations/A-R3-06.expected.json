@@ -5,7 +5,7 @@
    "kind": "structure",
    "object": 1,
    "pos": [
-    6,
+    5,
     8
    ]
   },
@@ -15,14 +15,19 @@
    "object": 2,
    "pos": [
     5,
-    8
+    7
    ]
+  },
+  {
+   "check": "feedback_error_present",
+   "error": "object_pressed",
+   "kind": "structure"
   },
   {
    "check": "event_fired",
    "kind": "structure",
    "rule_type": "R3",
-   "times": 1
+   "times": 0
   },
   {
    "check": "object_count_in_layer",
@@ -40,9 +45,9 @@
    "check": "ledger_total",
    "kind": "numeric",
    "tol": 0,
-   "value": 3
+   "value": 1
   }
  ],
- "expectation_version": "golden-v1",
+ "expectation_version": "golden-v1.1",
  "scenario_id": "A-R3-06"
 }

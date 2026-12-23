@@ -97,22 +97,21 @@ class TestR3(unittest.TestCase):
         # 上方物体 y=7，支撑 y=8，下方地面物体 y=9：抽走支撑后落到 y=8
         env = make_env([obj(0, 5, 8), obj(1, 5, 7), obj(2, 5, 9)],
                        [Rule("R3-0", "R3")])
-        # 被压物体不可 lift，先移走上方？协议：lift 被压物体非法。
-        # 改为 push 支撑物离开
-        env.step(Action("push", 0, (1, 0)))
+        # 中间支撑被压不可 push（协议 1.2），lift 移走支撑触发倒塌
+        env.step(Action("lift", 0))
         self.assertEqual(env.objects[1].y, 8)
 
     def test_no_collapse_without_rule(self):
         env = make_env([obj(0, 5, 8), obj(1, 5, 7), obj(2, 5, 9)], [])
-        env.step(Action("push", 0, (1, 0)))
+        env.step(Action("lift", 0))
         self.assertEqual(env.objects[1].y, 7)
 
     def test_chain_collapse(self):
         env = make_env([obj(0, 5, 7), obj(1, 5, 6), obj(2, 5, 9), obj(3, 5, 8, color=1)],
                        [Rule("R3-0", "R3")])
-        # obj3 在 y=8 为支撑层，push obj0（y=7）时上方 obj1 应落下
-        env.step(Action("push", 0, (1, 0)))
-        self.assertGreaterEqual(env.objects[1].y, 6)
+        # obj3 在 y=8 为支撑层，lift obj0（y=7）后上方 obj1 落到 y=7
+        env.step(Action("lift", 0))
+        self.assertEqual(env.objects[1].y, 7)
 
     def test_ground_object_stays(self):
         env = make_env([obj(0, 5, 9), obj(1, 2, 9)], [Rule("R3-0", "R3")])
@@ -122,8 +121,41 @@ class TestR3(unittest.TestCase):
     def test_collapse_firing_recorded(self):
         env = make_env([obj(0, 5, 8), obj(1, 5, 7), obj(2, 5, 9)],
                        [Rule("R3-0", "R3")])
-        env.step(Action("push", 0, (1, 0)))
+        env.step(Action("lift", 0))
         self.assertIn("R3", env.audit_log[-1].rule_firings)
+
+    def test_pressed_object_push_illegal(self):
+        # A-R3-06：中间物体上方有压载且下方被支撑，push 非法扣 1 不变
+        env = make_env([obj(0, 5, 9), obj(1, 5, 8), obj(2, 5, 7)],
+                       [Rule("R3-0", "R3")])
+        _, cost, _, fb = env.step(Action("push", 1, (1, 0)))
+        self.assertEqual(cost, 1.0)
+        self.assertEqual(fb.error, "object_pressed")
+        self.assertEqual([(o.x, o.y) for o in env.objects],
+                         [(5, 9), (5, 8), (5, 7)])
+
+    def test_ground_supporter_push_falls_to_ground(self):
+        # A-R3-05：底层支撑者可移，唯一支撑移走后上层落到地面
+        env = make_env([obj(0, 5, 9), obj(1, 5, 8)], [Rule("R3-0", "R3")])
+        _, cost, _, fb = env.step(Action("push", 0, (1, 0)))
+        self.assertIsNone(fb.error)
+        self.assertEqual(cost, 3.0)
+        self.assertEqual((env.objects[1].x, env.objects[1].y), (5, 9))
+
+    def test_chain_fall_after_ground_supporter_removed(self):
+        env = make_env([obj(0, 5, 9), obj(1, 5, 8), obj(2, 5, 7)],
+                       [Rule("R3-0", "R3")])
+        env.step(Action("push", 0, (1, 0)))
+        self.assertEqual([(o.x, o.y) for o in env.objects],
+                         [(6, 9), (5, 9), (5, 8)])
+
+    def test_initially_floating_stays(self):
+        # A-R3-04 负对照：初始悬空、支撑未被移走，不落
+        env = make_env([obj(0, 5, 7), obj(1, 5, 6), obj(2, 1, 1)],
+                       [Rule("R3-0", "R3")])
+        env.step(Action("lift", 2))
+        self.assertEqual([(o.x, o.y) for o in env.objects[:2]],
+                         [(5, 7), (5, 6)])
 
     def test_fall_until_support(self):
         env = make_env([obj(0, 5, 5), obj(1, 5, 4), obj(2, 5, 9)],

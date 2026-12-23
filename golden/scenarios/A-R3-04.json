@@ -41,7 +41,7 @@
   }
  ],
  "max_steps": 200,
- "notes": "负对照/偏差钉：同列下方无支撑物时悬空不落（现行 _collapse 条件）",
+ "notes": "负对照：初始悬空且支撑未被移走时不落（失去支撑才倒塌）",
  "rule_change": null,
  "rule_set": [
   {

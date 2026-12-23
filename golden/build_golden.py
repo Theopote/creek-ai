@@ -207,19 +207,20 @@ add("A-R3-04", "A", ["R3"], [R("R3-0", "R3")],
     [act("lift", 2)],
     [at(0, 5, 7), at(1, 5, 6), fired("R3", 0), count(4), ground(0),
      ledger("action", 4)],
-    "负对照/偏差钉：同列下方无支撑物时悬空不落（现行 _collapse 条件）")
+    "负对照：初始悬空且支撑未被移走时不落（失去支撑才倒塌）")
 add("A-R3-05", "A", ["R3"], [R("R3-0", "R3")],
     [O(0, 5, 9, 0), O(1, 5, 8, 1), F(2, 1, 1, 2), F(3, 8, 1, 3)],
     [push(0, E)],
-    [at(0, 6, 9), at(1, 5, 8), fired("R3", 0), ground(1), count(4),
+    [at(0, 6, 9), at(1, 5, 9), fired("R3", 1), ground(2), count(4),
      ledger("action", 3)],
-    "偏差钉：push 移走唯一支撑后上层悬空不落，与 R3 意图不符待裁决")
+    "底层支撑者可移：push 移走唯一支撑后上层落到地面（env_bug_fix）")
 add("A-R3-06", "A", ["R3"], [R("R3-0", "R3")],
     [O(0, 5, 9, 0), O(1, 5, 8, 1), O(2, 5, 7, 2), F(3, 1, 1, 3)],
     [push(1, E)],
-    [at(1, 6, 8), at(2, 5, 8), fired("R3", 1), ground(1), count(4),
-     ledger("action", 3)],
-    "偏差钉：被压物体现行可推（规格 §1.2 冻结口径未在环境强制）")
+    [at(1, 5, 8), at(2, 5, 7),
+     struct("feedback_error_present", error="object_pressed"),
+     fired("R3", 0), ground(1), count(4), ledger("action", 1)],
+    "被压者不可推（协议 §1.2）：push 非法扣 1、状态不变（env_bug_fix）")
 
 # ---------------- A-R4 质量阈值 ----------------
 def r4(theta=4, zone="left", ec=2, dx=1):
@@ -628,7 +629,7 @@ def main() -> None:
                                     sort_keys=True) + "\n", "utf-8")
         epath.write_text(json.dumps(
             {"scenario_id": sc["scenario_id"],
-             "expectation_version": "golden-v1",
+             "expectation_version": ("golden-v1.1" if sc["scenario_id"] in ("A-R3-05", "A-R3-06") else "golden-v1"),
              "assertions": assertions},
             ensure_ascii=False, indent=1, sort_keys=True) + "\n", "utf-8")
         for p in (spath, epath):
@@ -639,11 +640,17 @@ def main() -> None:
     groups = {}
     for sc in SCENARIOS:
         groups[sc["group"]] = groups.get(sc["group"], 0) + 1
+    baseline_v1 = dict(expectation_hashes)
+    baseline_v1["A-R3-05"] = \
+        "ffdb4ca1e9109050cb8465c0019611bcb61256e40af5097b5010312fd7970743"
+    baseline_v1["A-R3-06"] = \
+        "243fc45b88ac5b24975da6a03136d8f1e9212530209b68b7a516e4e211d6c2c9"
     manifest = {
-        "version": "golden-v1", "total": len(SCENARIOS),
+        "version": "golden-v1.1", "total": len(SCENARIOS),
         "group_counts": groups, "files": files,
         "expectation_hashes": expectation_hashes,
-        "expectation_hashes_at_version": {"golden-v1": expectation_hashes},
+        "expectation_hashes_at_version": {"golden-v1": baseline_v1,
+                                          "golden-v1.1": expectation_hashes},
         "notes": "A 组难度以 difficulty_of 真值标注（规格 §1.1 配比与"
                  "协议 2.3 不可同时满足）；物体数 4-8 按协议。",
     }
@@ -659,6 +666,21 @@ def main() -> None:
         "assertion_design）、依据与新期望文件 SHA-256。\n\n"
         "## golden-v1（2026-12-23）\n"
         "- 首版 70 场景（A42/B12/C8/D8）建立，期望按规则语义推导。\n"
+        "- manifest_sha256: "
+        "10f63fa659f5497437fd1f5aaa216567966cb15ed52ea914dfb981e7c62808fc\n\n"
+        "## golden-v1.1（2026-12-23）env_bug_fix\n"
+        "- A-R3-05：object_at(1) [5,8]->[5,9]、event_fired R3 0->1、"
+        "ground 1->2。原因 env_bug_fix：唯一支撑被 push 移走后上层"
+        "悬空不落，环境改为按动作前支撑快照结算失去支撑者倒塌至"
+        "地面（协议 §1.2 支撑者可移、R3 下落至支撑或地面）。\n"
+        f"  新期望 SHA-256: {expectation_hashes['A-R3-05']}\n"
+        "- A-R3-06：object_at(1) [6,8]->[5,8]、object_at(2) "
+        "[5,8]->[5,7]、event_fired R3 1->0、ledger action 3->1，"
+        "新增 feedback_error_present=object_pressed。原因 "
+        "env_bug_fix：被压物体（上方压载且下方被支撑）现行可推与"
+        "协议 §1.2 被压者不可推冲突，环境改为 push 非法扣 1、"
+        "状态不变；底层支撑者仍可移。\n"
+        f"  新期望 SHA-256: {expectation_hashes['A-R3-06']}\n"
         f"- manifest_sha256: {manifest['manifest_sha256']}\n", "utf-8")
     print("scenarios", len(SCENARIOS), groups)
     print("manifest_sha256", manifest["manifest_sha256"])

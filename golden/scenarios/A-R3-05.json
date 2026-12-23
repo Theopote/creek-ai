@@ -41,7 +41,7 @@
   }
  ],
  "max_steps": 200,
- "notes": "偏差钉：push 移走唯一支撑后上层悬空不落，与 R3 意图不符待裁决",
+ "notes": "底层支撑者可移：push 移走唯一支撑后上层落到地面（env_bug_fix）",
  "rule_change": null,
  "rule_set": [
   {

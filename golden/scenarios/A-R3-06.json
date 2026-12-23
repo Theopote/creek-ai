@@ -41,7 +41,7 @@
   }
  ],
  "max_steps": 200,
- "notes": "偏差钉：被压物体现行可推（规格 §1.2 冻结口径未在环境强制）",
+ "notes": "被压者不可推（协议 §1.2）：push 非法扣 1、状态不变（env_bug_fix）",
  "rule_change": null,
  "rule_set": [
   {
