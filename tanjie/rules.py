@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import math
 import random
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
@@ -100,12 +102,45 @@ def difficulty_of(rule_set: list[Rule]) -> str:
     return "simple"
 
 
+def rule_type_diversity(rule_set: list[Rule]) -> dict:
+    """规则类型多样性协变量（协议 v1.1 2.3，评估方字段）。
+
+    定义：以回合实际规则集的类型构成计算——
+    - rule_types：排序后的实际类型集合；
+    - type_counts：各类型规则条数；
+    - distinct_type_count：类型集合大小（协议 2.3 的协变量本体，
+      简单难度 1-2、其余 3；变天增删后可为 2-4）；
+    - shannon_entropy_bits：类型比例的 Shannon 熵 H=-Σ p·log2(p)，
+      三类型各一条时 H=log2(3)≈1.585，R1/R1/R2 时 H≈0.918；
+    - effective_type_count：2^H，等效等频类型数（三类型=3，
+      R1/R1/R2≈1.89），便于跨难度直观比较；
+    - diversity_index：distinct_type_count / rule_count，∈(0,1]。
+    空规则集各量为 0（不应发生，仅防除零）。
+    """
+    counts = Counter(r.type for r in rule_set)
+    n = sum(counts.values())
+    if n == 0:
+        return {"rule_types": [], "type_counts": {}, "rule_count": 0,
+                "distinct_type_count": 0, "shannon_entropy_bits": 0.0,
+                "effective_type_count": 0.0, "diversity_index": 0.0}
+    entropy = -sum((c / n) * math.log2(c / n) for c in counts.values())
+    return {
+        "rule_types": sorted(counts),
+        "type_counts": dict(sorted(counts.items())),
+        "rule_count": n,
+        "distinct_type_count": len(counts),
+        "shannon_entropy_bits": entropy,
+        "effective_type_count": 2.0 ** entropy,
+        "diversity_index": len(counts) / n,
+    }
+
+
 def sample_rule_set(rng: random.Random, difficulty: str) -> list[Rule]:
     """采样 3 条规则的规则集。
 
-    协议冲突记录：2.2 要求 3 条类型不重复，2.3 简单难度仅 R1/R2，
-    两者不可同时满足。初稿处理：简单难度允许 R1/R2 类型重复但谓词不同；
-    中等/困难严格类型不重复。TODO: 协议冻结前由协议作者裁决此冲突。
+    冲突 1 裁决（协议 v1.1 2.2/2.3 已冻结）：简单难度仅 R1/R2、
+    允许类型重复但谓词不同，跨难度比较报告规则类型多样性协变量
+    （rule_type_diversity）；中等/困难严格类型不重复。
     """
     if difficulty == "simple":
         types = ["R1", "R2", rng.choice(["R1", "R2"])]

@@ -14,10 +14,45 @@ from typing import Optional
 from . import costs, metrics
 from .agent import TanjieAgent
 from .env import MAX_STEPS, GridWorldEnv, make_agent_interface
+from .rules import rule_type_diversity
 from .types import canonical_hash
 from .systems import build_agent
 
 STAGES = ("observe", "intervene", "transfer", "shift")
+DIFFICULTIES = ("simple", "medium", "hard")
+
+
+def _diversity_aggregate(episodes: list[dict]) -> dict:
+    """多样性协变量聚合（协议 2.3）：按回合初始构成求均值与类型总计数。"""
+    if not episodes:
+        return {"episodes": 0, "distinct_type_count_mean": None,
+                "shannon_entropy_bits_mean": None,
+                "effective_type_count_mean": None,
+                "diversity_index_mean": None, "type_counts_total": {}}
+    divs = [e["rule_type_diversity"] for e in episodes]
+    type_totals: dict[str, int] = {}
+    for d in divs:
+        for t, c in d["type_counts"].items():
+            type_totals[t] = type_totals.get(t, 0) + c
+    n = len(divs)
+    return {
+        "episodes": n,
+        "distinct_type_count_mean":
+            sum(d["distinct_type_count"] for d in divs) / n,
+        "shannon_entropy_bits_mean":
+            sum(d["shannon_entropy_bits"] for d in divs) / n,
+        "effective_type_count_mean":
+            sum(d["effective_type_count"] for d in divs) / n,
+        "diversity_index_mean":
+            sum(d["diversity_index"] for d in divs) / n,
+        "type_counts_total": dict(sorted(type_totals.items())),
+    }
+
+
+def _diversity_by_difficulty(episodes: list[dict]) -> dict:
+    return {diff: _diversity_aggregate(
+                [e for e in episodes if e.get("difficulty") == diff])
+            for diff in DIFFICULTIES}
 
 
 def derive_seed(master_seed: int, *parts) -> int:
@@ -57,6 +92,9 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
                     for o in env.objects],
         "permutation": permutation,
     })
+    # 评估方协变量（协议 2.3）：回合初始规则类型多样性，智能体不可见
+    initial_diversity = rule_type_diversity(env.rules)
+    episode_difficulty = env.episode_difficulty
     records = []
     predictions, outcomes, confidences, correct_flags = [], [], [], []
     probe_predictions, probe_outcomes = [], []
@@ -126,6 +164,12 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
         "budget_violations": [a.budget_violation for a in env.audit_log
                               if a.budget_violation],
         "initial_state_hash": initial_state_hash,
+        # 规则类型多样性协变量（协议 v1.1 2.3，评估方字段）：
+        # difficulty 为回合实际难度；initial 为抽题时构成（协变量本体），
+        # final 为回合结束构成（变天增删规则后可能不同）。
+        "difficulty": episode_difficulty,
+        "rule_type_diversity": initial_diversity,
+        "rule_type_diversity_final": rule_type_diversity(env.rules),
         "shift_record": env.shift_record,
         "shift_scheduled_step": env.shift_scheduled_step,
         "shift_exposed": env.shift_record is not None,
@@ -214,6 +258,10 @@ def run_experiment(system: str, master_seed: int = 0,
             "interventions_total": sum(e["interventions"] for e in episodes),
             "early_terminated_episodes": sum(
                 1 for e in episodes if e["terminated_early"]),
+            # 多样性协变量：本关整体 + 按难度分层（协议 2.3）
+            "rule_type_diversity": _diversity_aggregate(episodes),
+            "rule_type_diversity_by_difficulty":
+                _diversity_by_difficulty(episodes),
         }
         if stage == "observe":
             f1s = [e["rule_statement_score"]["f1"] for e in episodes
@@ -251,6 +299,19 @@ def run_experiment(system: str, master_seed: int = 0,
         "pretrain_report": pretrain_report,
         "seed_manifest": seed_manifest,
         "summary": summary,
+        # 多样性协变量总表（协议 2.3）：跨关按难度 + 阶段×难度矩阵，
+        # 跨难度效应解释时作协变量/分层依据，评估方字段。
+        "rule_type_diversity_covariate": {
+            "definition": ("distinct_type_count=回合初始规则类型集合大小；"
+                           "shannon_entropy_bits=类型比例 Shannon 熵；"
+                           "effective_type_count=2^H；"
+                           "diversity_index=distinct/rule_count"),
+            "by_difficulty": _diversity_by_difficulty(
+                [e for eps in stage_results.values() for e in eps]),
+            "by_stage_and_difficulty": {
+                stage: _diversity_by_difficulty(eps)
+                for stage, eps in stage_results.items()},
+        },
         "stage_results": stage_results,
         "failure_cases_worst10pct": [
             {"stage": e["stage"], "seed": e["seed"], "brier": e["brier"]}
@@ -258,7 +319,7 @@ def run_experiment(system: str, master_seed: int = 0,
         "tuning_log": [],
         "compute_cost_config_version": costs.COMPUTE_COST_CONFIG_VERSION,
         "compute_cost_config_hash": costs.compute_cost_config_hash(),
-        "protocol_version": "tanjie-minimal-experiment-protocol-v1-2026-12-23",
+        "protocol_version": "tanjie-minimal-experiment-protocol-v1.1-2026-12-23",
     }
 
 

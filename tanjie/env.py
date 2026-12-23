@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .rules import (
-    CHAIN_LIMIT, PRIORITY, Rule, apply_rule_change, sample_difficulty,
-    sample_visible_rule_set,
+    CHAIN_LIMIT, PRIORITY, Rule, apply_rule_change, difficulty_of,
+    sample_difficulty, sample_visible_rule_set,
 )
 from .types import (
     Action, AuditRecord, InteroceptiveState, ObjectView, Observation,
@@ -70,6 +70,9 @@ class GridWorldEnv:
                  permutation: Optional[dict] = None, shift: bool = False):
         self.stage = stage
         self.difficulty = difficulty
+        # 评估方字段：本回合实际难度（多样性协变量分层用，协议 2.3），
+        # 不进 Observation/StepFeedback，智能体窄接口不可达。
+        self.episode_difficulty: Optional[str] = None
         self.permutation = permutation or {}  # 迁移关颜色/形状映射置换（协议第 5 节）
         self.shift_enabled = shift
         self.objects: list[WorldObject] = []
@@ -112,9 +115,11 @@ class GridWorldEnv:
         self.rule_set_id = rule_set_id or f"seed-{seed}"
         if rule_set is not None:
             self.rules = copy.deepcopy(rule_set)
+            self.episode_difficulty = difficulty_of(self.rules)
         else:
             diff = self.difficulty or sample_difficulty(self._rng, self.stage)
             self.rules = sample_visible_rule_set(self._rng, diff)
+            self.episode_difficulty = diff
         self.objects = copy.deepcopy(objects) if objects is not None else self._sample_objects()
         self.delayed = []
         self.step_count = 0
