@@ -1,6 +1,20 @@
-# 《探界》(Tanjie) 人工智能框架 — 代码初稿
+# Creek（探界）`creek-ai` 人工智能框架 — 代码初稿
 
-依据：技术规格 v2（docs/tech-spec-v2.md）与最小实验协议 v1.2（docs/protocol-v1.2-draft.md，2026-12-23 WL 本人批准冻结，SHA-256 654c51420d6e3b72de822a81353fb4ac80b951355676b9602b19bfa87cc05d82）；v1.3 修订草案 docs/protocol-v1.3-draft.md 待批准（冲突矩阵/倒塌口径/sd_ref 逐指标）。
+> *Every civilization begins by a creek.*
+> 每个新文明都从水边开始。
+
+名称说明：本项目原名《探界》(Tanjie)，2026-12-23 Navi 决定改名
+**Creek（探界）**，仓库/包限定名为 `creek-ai`（裸名 creek 在 PyPI
+与域名均已被占，故加限定词）。寓意：每个新文明都是从水边开始的——
+小溪是源头，小、活、自己找路、汇成河，与本框架的稳态调节、主动
+干预、结构生长同构。原名 Tanjie 保留追溯：既有协议冻结文本
+（v1/v1.1/v1.2）、技术规格与历史提交中的「探界/Tanjie」均指本项目，
+不改写、不删除；Python 包 `tanjie` 保留为内部实现包，新增
+`creek_ai` 别名包与之等价（`import creek_ai` ≡ `import tanjie`，
+子模块亦为同一模块对象），现有导入不受影响。名称变更条目见协议
+v1.3 修订草案附录 C-6，待 Navi 与 WL 批准冻结后生效于协议文本。
+
+依据：技术规格 v2（docs/tech-spec-v2.md）与最小实验协议 v1.2（docs/protocol-v1.2-draft.md，2026-12-23 WL 本人批准冻结，SHA-256 654c51420d6e3b72de822a81353fb4ac80b951355676b9602b19bfa87cc05d82）；v1.3 修订草案 docs/protocol-v1.3-draft.md 待批准（冲突矩阵/倒塌口径/sd_ref 逐指标/改名 creek-ai 附录 C-6）。
 
 > 研究原型，尚未验证。冒烟数值不构成框架主张的证据；正式实验前置条件（协议第 12 节）未关闭前，不应引用任何分数作为结论。
 状态：**冒烟级初稿**。协议第 9 节实现顺序前四步（环境、指标库、基线冒烟、
@@ -41,6 +55,8 @@ OBSERVE → PREDICT → SELECT_INTERVENTION → ACT/ABSTAIN → ATTRIBUTE → UP
 ## 目录结构
 
 ```
+creek_ai/
+  __init__.py     品牌别名包：等价 tanjie（子模块同一对象），不破坏现有导入
 tanjie/
   __init__.py     包入口与版本
   types.py        接口契约数据结构（规格 10.2）
@@ -60,6 +76,7 @@ tests/
   test_systems.py 八系统冒烟与消融开关
   test_review_fixes.py 审查前三条修复 stated case（配对/变天/泄漏）
   test_review_fixes2.py 接口收窄 + 第 4-6 条修复 stated case
+  test_creek_ai_alias.py creek_ai 别名包与 tanjie 等价
 run_smoke.py      冒烟实验入口
 decision.py       判定脚本独立入口（协议第 7 节六维判定/证伪/消融/冻结清单）
 freeze-manifest.json 冻结物哈希清单（decision.py --write-manifest 生成）
