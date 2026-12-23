@@ -235,6 +235,24 @@ def _hierarchical_core(groups: list[list[float]]) -> dict:
     }
 
 
+def _hierarchical_resample_indices(
+        group_sizes: Sequence[int],
+        rng: random.Random) -> list[list[tuple[int, int]]]:
+    """两阶段层级 bootstrap 的一次重抽索引：先有放回重抽 S 个种子，
+    再在每个被抽种子内有放回重抽其回合数个回合。返回
+    [[(种子下标, 回合下标), ...], ...]，每组同属一个种子。
+    多系统配对保持的关键：同一份索引须同时施加于全部系统
+    （见 paired_systems_bootstrap），各系统独立重抽会破坏同题配对。"""
+    s = len(group_sizes)
+    indices = []
+    for _ in range(s):
+        seed_idx = rng.randrange(s)
+        n = group_sizes[seed_idx]
+        indices.append([(seed_idx, rng.randrange(n))
+                        for _ in range(n)])
+    return indices
+
+
 def hierarchical_paired_analysis(
         diffs_by_seed: Sequence[Sequence[float]],
         alpha: float = DEFAULT_ALPHA,
@@ -268,12 +286,13 @@ def hierarchical_paired_analysis(
         rng = random.Random(bootstrap_seed)
         s = len(groups)
         estimates = []
+        sizes = [len(g) for g in groups]
         for _ in range(bootstrap_resamples):
-            resampled = []
-            for _ in range(s):
-                g = groups[rng.randrange(s)]
-                resampled.append([g[rng.randrange(len(g))]
-                                  for _ in range(len(g))])
+            # diff 本身是同题配对差，重抽 diff 即保持配对；
+            # 先抽种子、再抽种子内回合（两阶段，见索引函数）
+            indices = _hierarchical_resample_indices(sizes, rng)
+            resampled = [[groups[si][ei] for si, ei in group]
+                         for group in indices]
             estimates.append(_hierarchical_core(resampled)["estimate"])
         estimates.sort()
         lo = estimates[int((alpha / 2) * bootstrap_resamples)]
@@ -289,6 +308,93 @@ def hierarchical_paired_analysis(
     else:
         result["ci_bootstrap"] = None
     return result
+
+
+def paired_systems_bootstrap(
+        scores_by_system: dict[str, Sequence[Sequence[float]]],
+        reference: Optional[str] = None,
+        alpha: float = DEFAULT_ALPHA,
+        bootstrap_resamples: int = 2000,
+        bootstrap_seed: int = 0) -> dict:
+    """八系统同题配对的联合层级 bootstrap（协议 5.1 同题、6 节聚合）。
+
+    scores_by_system[系统][种子][回合] 为各系统在同一批
+    （种子, 回合）同题上的分数；各系统种子数与每种子回合数必须
+    完全一致，不一致抛 ValueError（不静默截断/对齐）。
+    每次重抽只生成一份两阶段索引（先抽种子、再抽种子内回合），
+    同时施加于全部系统，故系统间配对在每个 bootstrap 样本内保持；
+    各系统独立重抽会把同题难度方差误计入系统间差异，禁止。
+    返回每系统分层模型估计的百分位区间，以及相对 reference 的
+    配对差 diff = reference - 系统 的区间（分数越低越好如 Brier 时
+    正值表示该系统更好；符号解释由调用方负责）。
+    reference 缺省取字典首个系统。"""
+    if not scores_by_system:
+        raise ValueError("scores_by_system 为空")
+    systems = list(scores_by_system)
+    reference = reference if reference is not None else systems[0]
+    if reference not in scores_by_system:
+        raise ValueError(f"reference {reference!r} 不在系统中")
+    cleaned: dict[str, list[list[float]]] = {}
+    shape: Optional[list[int]] = None
+    for name in systems:
+        groups = [[float(x) for x in g] for g in scores_by_system[name]]
+        if not groups or any(not g for g in groups):
+            raise ValueError(f"系统 {name} 存在空种子组")
+        if any(math.isnan(x) for g in groups for x in g):
+            raise ValueError(f"系统 {name} 含 NaN，须先按协议缺失口径处理")
+        sizes = [len(g) for g in groups]
+        if shape is None:
+            shape = sizes
+        elif sizes != shape:
+            raise ValueError(
+                f"系统 {name} 形状 {sizes} 与首系统 {shape} 不一致，"
+                "同题配对要求种子/回合结构完全相同")
+        cleaned[name] = groups
+    assert shape is not None
+    rng = random.Random(bootstrap_seed)
+    estimates: dict[str, list[float]] = {name: [] for name in systems}
+    diffs: dict[str, list[float]] = {name: [] for name in systems
+                                     if name != reference}
+    for _ in range(bootstrap_resamples):
+        indices = _hierarchical_resample_indices(shape, rng)
+        drawn: dict[str, float] = {}
+        for name in systems:
+            groups = cleaned[name]
+            resampled = [[groups[si][ei] for si, ei in group]
+                         for group in indices]
+            drawn[name] = _hierarchical_core(resampled)["estimate"]
+            estimates[name].append(drawn[name])
+        for name in diffs:
+            diffs[name].append(drawn[reference] - drawn[name])
+
+    def _ci(values: list[float]) -> tuple[float, float]:
+        ordered = sorted(values)
+        lo = ordered[int((alpha / 2) * len(ordered))]
+        hi = ordered[min(len(ordered) - 1,
+                         int((1 - alpha / 2) * len(ordered)))]
+        return (lo, hi)
+
+    return {
+        "reference": reference,
+        "alpha": alpha,
+        "bootstrap_resamples": bootstrap_resamples,
+        "bootstrap_seed": bootstrap_seed,
+        "n_seeds": len(shape),
+        "episodes_per_seed": shape,
+        "pairing": ("同一份两阶段索引（先种子后回合）同时施加于"
+                    "全部系统，同题配对保持"),
+        "systems": {name: {"estimate": _hierarchical_core(
+                               cleaned[name])["estimate"],
+                           "ci_bootstrap": _ci(estimates[name])}
+                    for name in systems},
+        "diff_vs_reference": {
+            name: {"estimate": (_hierarchical_core(cleaned[reference])
+                                ["estimate"]
+                                - _hierarchical_core(cleaned[name])
+                                ["estimate"]),
+                   "ci_bootstrap": _ci(values)}
+            for name, values in diffs.items()},
+    }
 
 
 # ---------- 2. 功效模拟（协议 11.2） ----------

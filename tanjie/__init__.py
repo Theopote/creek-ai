@@ -6,14 +6,15 @@
 from .agent import SystemConfig, TanjieAgent
 from .env import AgentInterface, GridWorldEnv, make_agent_interface
 from .runner import run_episode, run_experiment, write_artifacts
-from .stats import (hierarchical_paired_analysis, power_table,
-                    recommend_scale, simulate_power,
+from .stats import (hierarchical_paired_analysis, paired_systems_bootstrap,
+                    power_table, recommend_scale, simulate_power,
                     stratified_paired_analysis)
 from .systems import SYSTEMS, build_agent
 
 __all__ = ["GridWorldEnv", "AgentInterface", "make_agent_interface",
            "TanjieAgent", "SystemConfig", "SYSTEMS",
            "build_agent", "run_episode", "run_experiment", "write_artifacts",
-           "hierarchical_paired_analysis", "simulate_power", "power_table",
+           "hierarchical_paired_analysis", "paired_systems_bootstrap",
+           "simulate_power", "power_table",
            "recommend_scale", "stratified_paired_analysis"]
 __version__ = "0.1.0-draft"

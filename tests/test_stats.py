@@ -7,7 +7,8 @@ import random
 import unittest
 
 from tanjie import stats
-from tanjie.stats import (hierarchical_paired_analysis, power_table,
+from tanjie.stats import (hierarchical_paired_analysis,
+                          paired_systems_bootstrap, power_table,
                           recommend_scale, simulate_power,
                           stratified_paired_analysis)
 
@@ -66,6 +67,55 @@ class TestHierarchical(unittest.TestCase):
                                            bootstrap_resamples=0)
         self.assertTrue(any("不可辨识" in n for n in res["notes"]))
         self.assertIsNone(res["ci_bootstrap"])
+
+
+class TestPairedSystemsBootstrap(unittest.TestCase):
+    def _eight_systems(self):
+        # 同题难度逐（种子,回合）共同，系统间只有固定偏移：
+        # 配对保持时 diff 恒定、区间宽度为 0；独立重抽则宽度显著 >0
+        rng = random.Random(11)
+        difficulty = [[rng.gauss(0, 1.0) for _ in range(30)]
+                      for _ in range(12)]
+        return {f"S{k}": [[difficulty[s][i] + 0.1 * k
+                           for i in range(30)] for s in range(12)]
+                for k in range(8)}
+
+    def test_pairing_preserved_across_eight_systems(self):
+        res = paired_systems_bootstrap(self._eight_systems(),
+                                       reference="S0",
+                                       bootstrap_resamples=500,
+                                       bootstrap_seed=3)
+        self.assertEqual(len(res["systems"]), 8)
+        for name, diff in res["diff_vs_reference"].items():
+            k = int(name[1:])
+            self.assertAlmostEqual(diff["estimate"], -0.1 * k, places=9)
+            lo, hi = diff["ci_bootstrap"]
+            self.assertAlmostEqual(hi - lo, 0.0, places=9)
+        # 单系统区间则应反映同题难度方差，宽度显著大于 0
+        lo, hi = res["systems"]["S0"]["ci_bootstrap"]
+        self.assertGreater(hi - lo, 0.1)
+
+    def test_resample_indices_seed_then_episode(self):
+        rng = random.Random(0)
+        indices = stats._hierarchical_resample_indices([5, 7, 9], rng)
+        self.assertEqual(len(indices), 3)  # 先抽 S 个种子组
+        for group in indices:
+            seed_ids = {si for si, _ in group}
+            self.assertEqual(len(seed_ids), 1)  # 组内同属一个种子
+            si = seed_ids.pop()
+            self.assertEqual(len(group), [5, 7, 9][si])
+            self.assertTrue(all(0 <= ei < [5, 7, 9][si]
+                                for _, ei in group))
+
+    def test_shape_mismatch_rejected_not_silently_aligned(self):
+        scores = self._eight_systems()
+        scores["S7"] = scores["S7"][:11]  # 少一个种子
+        with self.assertRaises(ValueError):
+            paired_systems_bootstrap(scores, bootstrap_resamples=10)
+        scores = self._eight_systems()
+        scores["S7"][0] = scores["S7"][0][:29]  # 少一个回合
+        with self.assertRaises(ValueError):
+            paired_systems_bootstrap(scores, bootstrap_resamples=10)
 
 
 class TestPower(unittest.TestCase):
