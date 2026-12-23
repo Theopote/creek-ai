@@ -1,6 +1,6 @@
 # 《探界》(Tanjie) 人工智能框架 — 代码初稿
 
-依据：技术规格 v2（docs/tech-spec-v2.md）与最小实验协议 v1.1（docs/protocol-v1.1.md，2026-12-23 冻结，SHA-256 f1d3d86997de1e391cfe914e8aca7d98840802968dab3f11e2226e8ea20e80a6）。
+依据：技术规格 v2（docs/tech-spec-v2.md）与最小实验协议 v1.2（docs/protocol-v1.2-draft.md，2026-12-23 WL 本人批准冻结，SHA-256 654c51420d6e3b72de822a81353fb4ac80b951355676b9602b19bfa87cc05d82）；v1.3 修订草案 docs/protocol-v1.3-draft.md 待批准（冲突矩阵/倒塌口径/sd_ref 逐指标）。
 
 > 研究原型，尚未验证。冒烟数值不构成框架主张的证据；正式实验前置条件（协议第 12 节）未关闭前，不应引用任何分数作为结论。
 状态：**冒烟级初稿**。协议第 9 节实现顺序前四步（环境、指标库、基线冒烟、
@@ -61,6 +61,8 @@ tests/
   test_review_fixes.py 审查前三条修复 stated case（配对/变天/泄漏）
   test_review_fixes2.py 接口收窄 + 第 4-6 条修复 stated case
 run_smoke.py      冒烟实验入口
+decision.py       判定脚本独立入口（协议第 7 节六维判定/证伪/消融/冻结清单）
+freeze-manifest.json 冻结物哈希清单（decision.py --write-manifest 生成）
 artifacts/        冒烟运行留档 JSON（审计/预测登记/种子清单/失败案例）
 ```
 
@@ -85,6 +87,8 @@ artifacts/        冒烟运行留档 JSON（审计/预测登记/种子清单/失
 cd ~/workspace/tanjie
 python3 -m unittest discover -s tests -v     # 全部测试
 python3 run_smoke.py --episodes 2           # 八系统冒烟（默认 200 步/回合），工件写入 artifacts/
+python3 decision.py artifacts/              # 六维判定（读归档 JSON）
+python3 decision.py --verify-manifest       # 核验冻结哈希清单
 ```
 
 正式规模（四关各 30 回合、5 主种子、B-vis 预训练 10000 样本）参数已在
@@ -163,7 +167,8 @@ python3 run_smoke.py --episodes 2           # 八系统冒烟（默认 200 步/�
 | 第 4 节 预算计数器框架层强制 | env.step/charge_energy 预算检查；总账四分类；计算常数 costs.py；回滚计费 modules.StructuralPlasticity.rollback |
 | 第 5 节 四关、携带/重置对照臂 | runner.run_experiment(carry_state) |
 | 第 6 节 六维指标 | metrics.py（探索效率按 10.2 留出集接口） |
-| 第 7 节 + 10.4 判定/证伪/SESOI/TOST | metrics.falsification_verdict、tost_equivalence |
+| 第 7 节 + 10.4 判定/证伪/SESOI/TOST/BF01 冲突矩阵 | decision.py（六维判定入口）、metrics.falsification_verdict、bf01.joint_verdict |
+| 11.1 冻结物哈希承诺 | freeze-manifest.json + decision.py --verify-manifest |
 | 第 6 节分层聚合 / 11.2 分层模型与功效 | stats.hierarchical_paired_analysis（种子随机效应）、stats.power_table / recommend_scale |
 | 2.3 协变量进分析 | stats.stratified_paired_analysis（distinct 分层 + 逆方差合并） |
 | 第 8 节 留档工件 | runner.write_artifacts（JSON） |
@@ -235,7 +240,7 @@ python3 run_smoke.py --episodes 2           # 八系统冒烟（默认 200 步/�
   （2026-12-23，docs/protocol-v1.1.md）；常数性质为约定而非物理测量，
   正式分析须附 ±50% 缩放敏感性（协议 4.1）。
 
-第 12 节前置状态（增量4，2026-12-23）：BF01 与金标准集已实现（规格待冻结，见上）；剩余 R8/封存集独立保管方与组合哈希、判定脚本哈希登记两项未关闭，正式仿真仍须报规模等 WL 确认。
+第 12 节前置状态（增量6，2026-12-23）：BF01、金标准集、判定脚本与冻结哈希清单已实现（decision.py 读归档 JSON 输出六维判定/证伪冲突矩阵/消融，缺失维度明示 not_available；freeze-manifest.json 登记协议/环境/指标/判定脚本/金标准 manifest 哈希，sealed_combo_hash 为 null 明示未登记）；剩余仅 R8/封存集独立保管方与组合哈希一项未关闭，正式仿真仍须报规模等 WL 确认。协议 v1.3 草案已起草（第 7 节冲突矩阵、倒塌触发口径、sd_ref 逐指标冻结要求），待 Navi/WL 批准。
 
 开放问题在代码中的位置（规格 9.7）：
 - O1 多目标仲裁：modules.IntrinsicMotivation 固定权重处 TODO。

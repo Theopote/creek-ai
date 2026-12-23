@@ -1,0 +1,45 @@
+{
+  "protocol_version": "tanjie-minimal-experiment-protocol-v1.2",
+  "generated_by": "decision.py --write-manifest",
+  "files": {
+    "protocol": {
+      "path": "docs/protocol-v1.2-draft.md",
+      "sha256": "654c51420d6e3b72de822a81353fb4ac80b951355676b9602b19bfa87cc05d82"
+    },
+    "environment": {
+      "path": "tanjie/env.py",
+      "sha256": "2810841898f4446ba2f0b2a04998402064d4b2228a47dd68c9095228a0f96378"
+    },
+    "rules": {
+      "path": "tanjie/rules.py",
+      "sha256": "e90a372d861371ec32c8582061bb3776eee7b8fe831e95feea1230eaff9de361"
+    },
+    "metrics": {
+      "path": "tanjie/metrics.py",
+      "sha256": "8f33d15034f209dc01ce4f0b7ce7107c7bf98df1788aa8a2a19cabb7dfce2996"
+    },
+    "stats": {
+      "path": "tanjie/stats.py",
+      "sha256": "d7f742d033c24447bf96a24f268f744468d73db2ca89048ee8fec07b832dd632"
+    },
+    "bf01": {
+      "path": "tanjie/bf01.py",
+      "sha256": "de0509520c00cc599519e4c8da41901a74d9e57b907606e68337a9e1ce6504f7"
+    },
+    "decision_script": {
+      "path": "decision.py",
+      "sha256": "f983afee79ab0f00c0e8c8a01a0dcab9a70e7ff40619fc81a79a397282b0d68d"
+    },
+    "golden_manifest": {
+      "path": "golden/manifest.json",
+      "sha256": "4980046623f9737737bc6d014966e870e27026f24ced859dc9bfb3b418005091"
+    },
+    "costs": {
+      "path": "tanjie/costs.py",
+      "sha256": "f80b0dacdfe7d1ec56fd1540cc5b87f4d15bd7495e9166bfe63269589848532d"
+    }
+  },
+  "compute_cost_config_hash": "249ba2ceea2df97e8fde86ec26017dbd621aae9e2f04253bb5ec527a5e3af23a",
+  "sealed_combo_hash": null,
+  "sealed_note": "封存集组合哈希待独立保管方（协议第 12 节剩余前置），未登记前正式仿真不得开跑"
+}
