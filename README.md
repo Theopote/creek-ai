@@ -1,4 +1,4 @@
-# Creek（探界）`creek-ai` 人工智能框架 — 代码初稿
+# Creek 人工智能框架 — 代码初稿
 
 > *Every civilization begins by a creek.*
 > 每个新文明都从水边开始。
