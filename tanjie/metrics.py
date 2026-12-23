@@ -233,12 +233,19 @@ def tost_equivalence(a: Sequence[float], b: Sequence[float],
 
 
 def bayes_factor_01(a: Sequence[float], b: Sequence[float]) -> Optional[float]:
-    """BF01 接口占位（协议 10.4）。
+    """旧签名薄封装（已弃用）：a/b 为种子层级配对分数（越低越好）。
 
-    TODO: 贝叶斯因子需指定先验并在冻结时写明；初稿不实现，返回 None。
-    判定函数在 BF01 不可用时只依据 TOST，并在结果中标注。
+    新代码用 tanjie.bf01.bayes_factor_01(SeedEffectSummary)。
+    种子数 <12 或 se 退化时返回 None，判定只依据 TOST 并标注。
+    先验 Cauchy(0, 0.707) 为规格草案待冻结口径（docs/bf01-spec.md）。
     """
-    return None
+    from .bf01 import bayes_factor_01 as _bf01
+    from .bf01 import summary_from_seed_deltas
+    if len(a) != len(b) or len(a) < 2:
+        return None
+    deltas = [(x - y) / TOST_REFERENCE_SD for x, y in zip(a, b)]
+    result = _bf01(summary_from_seed_deltas(deltas))
+    return result.bf01 if result.status == "ok" else None
 
 
 def falsification_verdict(c_primary: dict[str, Sequence[float]],
@@ -250,21 +257,47 @@ def falsification_verdict(c_primary: dict[str, Sequence[float]],
     数值越小越好。C 在两项主要终点上均与较好基线等效（TOST）→ 不成立；
     或 ECE>0.15 持续两关 → 不成立。禁用 p>0.05 作不成立证据。
     """
+    from .bf01 import (JOINT_VERDICT_TEMPLATES, joint_verdict)
+    from .bf01 import bayes_factor_01 as _bf01
+    from .bf01 import summary_from_seed_deltas
     details = {}
     equivalent_both = True
+    falsify_side_both = True
+    conflict = False
     for key in ("intervention_brier", "transfer_brier"):
-        # diff = baseline - C，正值表示 C 更好
+        # diff = baseline - C，正值表示 C 更好；输入为种子层级分数
         res = tost_equivalence(best_baseline[key], c_primary[key])
-        bf = bayes_factor_01(best_baseline[key], c_primary[key])
-        details[key] = {**res, "bf01": bf}
+        deltas = [(x - y) / TOST_REFERENCE_SD
+                  for x, y in zip(best_baseline[key], c_primary[key])]
+        bf_res = _bf01(summary_from_seed_deltas(deltas, metric=key))
+        # BF01 未计算（种子不足/退化）时不消费冲突矩阵，TOST 照常计入
+        verdict = (joint_verdict(res["equivalent"], bf_res.bf01)
+                   if bf_res.status == "ok"
+                   else ("equivalent_tost_only" if res["equivalent"]
+                         else "inconclusive"))
+        details[key] = {**res,
+                        "bf01": bf_res.bf01 if bf_res.status == "ok" else None,
+                        "bf01_status": bf_res.status,
+                        "bf01_sensitivity": bf_res.sensitivity,
+                        "prior_sensitive": bf_res.prior_sensitive,
+                        "rope_bf": bf_res.rope_bf,
+                        "joint_verdict": verdict,
+                        "joint_verdict_text": JOINT_VERDICT_TEMPLATES[verdict]}
         equivalent_both = equivalent_both and res["equivalent"]
+        conflict = conflict or verdict == "conflict_flag"
+        falsify_side_both = falsify_side_both and verdict in (
+            "equivalent_confirmed", "equivalent_tost_only",
+            "null_supported_not_equivalent")
     ece_bad = sum(1 for e in ece_by_stage if e > 0.15) >= 2
-    falsified = equivalent_both or ece_bad
+    falsified = (falsify_side_both and not conflict) or ece_bad
     return {"falsified": falsified, "equivalent_on_both_primary": equivalent_both,
             "ece_over_threshold_two_stages": ece_bad, "details": details,
+            "conflict_flag": conflict,
             "sesoi_d": SESOI_D, "tost_raw_bound": TOST_RAW_BOUND,
             "tost_reference_sd": TOST_REFERENCE_SD,
-            "note": "BF01 未实现（TODO），判定仅依据 TOST（冻结原始界）与 ECE"}
+            "note": "BF01 已实现（Cauchy 主先验 0.707，规格草案待冻结，"
+                    "docs/bf01-spec.md）；种子数<12 时 BF01 不计算、"
+                    "判定仅依据 TOST 与 ECE 并在 details 标注状态"}
 
 
 def win_loss_labels(effect_sizes: dict[str, float],

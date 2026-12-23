@@ -1,0 +1,77 @@
+{
+ "difficulty": "medium",
+ "env_seed": 1024,
+ "group": "A",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 5
+  },
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 7
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "延迟 1：toggle 后一步结算同色位移",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {
+    "delay": 1,
+    "effect_dx": 1
+   },
+   "predicate": {
+    "attr": "color",
+    "value": 0
+   },
+   "rule_id": "R5-0",
+   "type": "R5"
+  }
+ ],
+ "rules_focus": [
+  "R5"
+ ],
+ "scenario_id": "A-R5-01",
+ "script": [
+  {
+   "action": "toggle",
+   "actor": "experimenter",
+   "object": 0
+  },
+  {
+   "action": "wait",
+   "actor": "experimenter",
+   "repeat": 1
+  }
+ ],
+ "version_added": "golden-v1"
+}

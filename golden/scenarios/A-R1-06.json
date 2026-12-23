@@ -1,0 +1,84 @@
+{
+ "difficulty": "simple",
+ "env_seed": 1005,
+ "group": "A",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 3,
+   "shape": 0,
+   "x": 1,
+   "y": 3
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 6
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "不同质量档位移相同、代价不同（规格 R1 质量位移差异与现行环境不一致，钉现状）",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {
+    "k": 2
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R1-0",
+   "type": "R1"
+  }
+ ],
+ "rules_focus": [
+  "R1"
+ ],
+ "scenario_id": "A-R1-06",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 0
+  },
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 1
+  }
+ ],
+ "version_added": "golden-v1"
+}

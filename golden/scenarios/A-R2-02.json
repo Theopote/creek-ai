@@ -1,0 +1,75 @@
+{
+ "difficulty": "simple",
+ "env_seed": 1007,
+ "group": "A",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 5,
+   "y": 5
+  },
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 5,
+   "y": 7
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 1
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "联动方向随推向（西）",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {
+    "link_by": "color"
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R2-0",
+   "type": "R2"
+  }
+ ],
+ "rules_focus": [
+  "R2"
+ ],
+ "scenario_id": "A-R2-02",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    -1,
+    0
+   ],
+   "object": 0
+  }
+ ],
+ "version_added": "golden-v1"
+}

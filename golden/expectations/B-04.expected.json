@@ -1,0 +1,52 @@
+{
+ "assertions": [
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 1,
+   "pos": [
+    7,
+    8
+   ]
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 2,
+   "pos": [
+    7,
+    7
+   ]
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 4,
+   "pos": [
+    3,
+    3
+   ]
+  },
+  {
+   "check": "event_fired",
+   "kind": "structure",
+   "rule_type": "R3",
+   "times": 2
+  },
+  {
+   "check": "event_fired",
+   "kind": "structure",
+   "rule_type": "R6",
+   "times": 1
+  },
+  {
+   "category": "action",
+   "check": "ledger_total",
+   "kind": "numeric",
+   "tol": 0,
+   "value": 3
+  }
+ ],
+ "expectation_version": "golden-v1",
+ "scenario_id": "B-04"
+}

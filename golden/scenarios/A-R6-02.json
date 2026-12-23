@@ -1,0 +1,73 @@
+{
+ "difficulty": "hard",
+ "env_seed": 1031,
+ "group": "A",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 5
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 3,
+   "y": 4
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 4,
+   "y": 3
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "链长 2",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {},
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R6-0",
+   "type": "R6"
+  }
+ ],
+ "rules_focus": [
+  "R6"
+ ],
+ "scenario_id": "A-R6-02",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    0,
+    -1
+   ],
+   "object": 0
+  }
+ ],
+ "version_added": "golden-v1"
+}

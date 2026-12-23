@@ -1,0 +1,120 @@
+{
+ "difficulty": "simple",
+ "env_seed": 1060,
+ "group": "C",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 5
+  },
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 7
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "规则移除 R2：变更后联动消失",
+ "rule_change": {
+  "at_step": 100,
+  "new_rule_set": [
+   {
+    "params": {
+     "k": 1
+    },
+    "predicate": {
+     "attr": "any",
+     "value": null
+    },
+    "rule_id": "R1-0",
+    "type": "R1"
+   }
+  ],
+  "record": {
+   "change_type": "add_remove",
+   "detail": "remove R2",
+   "param_distance": 1
+  }
+ },
+ "rule_set": [
+  {
+   "params": {
+    "link_by": "color"
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R2-0",
+   "type": "R2"
+  },
+  {
+   "params": {
+    "k": 1
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R1-0",
+   "type": "R1"
+  }
+ ],
+ "rules_focus": [
+  "R2"
+ ],
+ "scenario_id": "C-07",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 0
+  },
+  {
+   "action": "wait",
+   "actor": "experimenter",
+   "repeat": 99
+  },
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 0
+  }
+ ],
+ "version_added": "golden-v1"
+}

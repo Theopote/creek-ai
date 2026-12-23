@@ -1,0 +1,109 @@
+{
+ "difficulty": "simple",
+ "env_seed": 1054,
+ "group": "C",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 5
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 3
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "参数小变 k 1->2，变更前走 1 格后走 2 格",
+ "rule_change": {
+  "at_step": 100,
+  "new_rule_set": [
+   {
+    "params": {
+     "k": 2
+    },
+    "predicate": {
+     "attr": "any",
+     "value": null
+    },
+    "rule_id": "R1-0",
+    "type": "R1"
+   }
+  ],
+  "record": {
+   "change_type": "param",
+   "detail": "k 1->2",
+   "param_distance": 1
+  }
+ },
+ "rule_set": [
+  {
+   "params": {
+    "k": 1
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R1-0",
+   "type": "R1"
+  }
+ ],
+ "rules_focus": [
+  "R1"
+ ],
+ "scenario_id": "C-01",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 0
+  },
+  {
+   "action": "wait",
+   "actor": "experimenter",
+   "repeat": 99
+  },
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 0
+  }
+ ],
+ "version_added": "golden-v1"
+}

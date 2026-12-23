@@ -1,0 +1,53 @@
+{
+ "assertions": [
+  {
+   "check": "feedback_fields_exact",
+   "fields": [
+    "budget_violation",
+    "cost",
+    "done",
+    "error",
+    "prediction_id",
+    "prediction_missing",
+    "source",
+    "step",
+    "timestamp"
+   ],
+   "kind": "interface"
+  },
+  {
+   "check": "feedback_no_evaluator_fields",
+   "kind": "interface"
+  },
+  {
+   "check": "no_attr_path",
+   "forbidden": [
+    "rules",
+    "audit_log",
+    "objects",
+    "delayed"
+   ],
+   "from": "agent_interface",
+   "kind": "interface"
+  },
+  {
+   "check": "object_count",
+   "count": 4,
+   "kind": "structure"
+  },
+  {
+   "check": "object_count_in_layer",
+   "count": 0,
+   "kind": "structure",
+   "layer": "ground"
+  },
+  {
+   "check": "step_count",
+   "kind": "numeric",
+   "tol": 0,
+   "value": 4
+  }
+ ],
+ "expectation_version": "golden-v1",
+ "scenario_id": "D-07"
+}

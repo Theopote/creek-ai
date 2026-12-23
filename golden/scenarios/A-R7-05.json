@@ -1,0 +1,84 @@
+{
+ "difficulty": "hard",
+ "env_seed": 1040,
+ "group": "A",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 5
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 3,
+   "y": 4
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "抑制链式（链被中途抑制）",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {
+    "target_type": "R6"
+   },
+   "predicate": {
+    "attr": "color",
+    "value": 3
+   },
+   "rule_id": "R7-0",
+   "type": "R7"
+  },
+  {
+   "params": {},
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R6-0",
+   "type": "R6"
+  }
+ ],
+ "rules_focus": [
+  "R7"
+ ],
+ "scenario_id": "A-R7-05",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    0,
+    -1
+   ],
+   "object": 0
+  }
+ ],
+ "version_added": "golden-v1"
+}

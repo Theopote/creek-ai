@@ -1,0 +1,107 @@
+{
+ "difficulty": "medium",
+ "env_seed": 1056,
+ "group": "C",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 2,
+   "shape": 0,
+   "x": 1,
+   "y": 5
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 2,
+   "shape": 0,
+   "x": 2,
+   "y": 5
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 6,
+   "y": 5
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  }
+ ],
+ "max_steps": 200,
+ "notes": "参数变 theta 4->6，同质量变更后不触发",
+ "rule_change": {
+  "at_step": 100,
+  "new_rule_set": [
+   {
+    "params": {
+     "effect_color": 2,
+     "effect_dx": 1,
+     "theta": 6,
+     "zone": "left"
+    },
+    "predicate": {
+     "attr": "any",
+     "value": null
+    },
+    "rule_id": "R4-0",
+    "type": "R4"
+   }
+  ],
+  "record": {
+   "change_type": "param",
+   "detail": "theta 4->6",
+   "param_distance": 2
+  }
+ },
+ "rule_set": [
+  {
+   "params": {
+    "effect_color": 2,
+    "effect_dx": 1,
+    "theta": 4,
+    "zone": "left"
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R4-0",
+   "type": "R4"
+  }
+ ],
+ "rules_focus": [
+  "R4"
+ ],
+ "scenario_id": "C-03",
+ "script": [
+  {
+   "action": "toggle",
+   "actor": "experimenter",
+   "object": 3
+  },
+  {
+   "action": "wait",
+   "actor": "experimenter",
+   "repeat": 99
+  },
+  {
+   "action": "toggle",
+   "actor": "experimenter",
+   "object": 3
+  }
+ ],
+ "version_added": "golden-v1"
+}

@@ -1,0 +1,54 @@
+{
+ "assertions": [
+  {
+   "at_step": 2,
+   "check": "object_at",
+   "kind": "structure",
+   "object": 0,
+   "pos": [
+    2,
+    5
+   ]
+  },
+  {
+   "by_step": 2,
+   "check": "event_fired",
+   "kind": "structure",
+   "rule_type": "R5",
+   "times": 0
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 0,
+   "pos": [
+    3,
+    5
+   ]
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 1,
+   "pos": [
+    3,
+    7
+   ]
+  },
+  {
+   "check": "event_fired",
+   "kind": "structure",
+   "rule_type": "R5",
+   "times": 2
+  },
+  {
+   "category": "action",
+   "check": "ledger_total",
+   "kind": "numeric",
+   "tol": 0,
+   "value": 4
+  }
+ ],
+ "expectation_version": "golden-v1",
+ "scenario_id": "A-R5-02"
+}

@@ -1,0 +1,57 @@
+{
+ "assertions": [
+  {
+   "at_step": 1,
+   "check": "object_at",
+   "kind": "structure",
+   "object": 0,
+   "pos": [
+    3,
+    5
+   ]
+  },
+  {
+   "at_step": 1,
+   "check": "object_at",
+   "kind": "structure",
+   "object": 1,
+   "pos": [
+    2,
+    7
+   ]
+  },
+  {
+   "check": "shift_applied_at",
+   "kind": "structure",
+   "step": 100
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 0,
+   "pos": [
+    4,
+    5
+   ]
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 1,
+   "pos": [
+    2,
+    7
+   ]
+  },
+  {
+   "check": "rule_types_final",
+   "kind": "structure",
+   "types": [
+    "R1",
+    "R7"
+   ]
+  }
+ ],
+ "expectation_version": "golden-v1",
+ "scenario_id": "C-05"
+}

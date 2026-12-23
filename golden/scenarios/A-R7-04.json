@@ -1,0 +1,88 @@
+{
+ "difficulty": "hard",
+ "env_seed": 1039,
+ "group": "A",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 5
+  },
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 7
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "抑制延迟排程",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {
+    "target_type": "R5"
+   },
+   "predicate": {
+    "attr": "color",
+    "value": 3
+   },
+   "rule_id": "R7-0",
+   "type": "R7"
+  },
+  {
+   "params": {
+    "delay": 1,
+    "effect_dx": 1
+   },
+   "predicate": {
+    "attr": "color",
+    "value": 0
+   },
+   "rule_id": "R5-0",
+   "type": "R5"
+  }
+ ],
+ "rules_focus": [
+  "R7"
+ ],
+ "scenario_id": "A-R7-04",
+ "script": [
+  {
+   "action": "toggle",
+   "actor": "experimenter",
+   "object": 0
+  },
+  {
+   "action": "wait",
+   "actor": "experimenter",
+   "repeat": 2
+  }
+ ],
+ "version_added": "golden-v1"
+}

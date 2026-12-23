@@ -1,0 +1,53 @@
+{
+ "assertions": [
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 0,
+   "pos": [
+    4,
+    5
+   ]
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 1,
+   "pos": [
+    3,
+    7
+   ]
+  },
+  {
+   "check": "prediction_missing_count",
+   "count": 1,
+   "kind": "structure"
+  },
+  {
+   "at_step": 0,
+   "check": "distinct_type_count",
+   "count": 2,
+   "kind": "structure"
+  },
+  {
+   "check": "difficulty_is",
+   "difficulty": "simple",
+   "kind": "structure"
+  },
+  {
+   "category": "action",
+   "check": "ledger_total",
+   "kind": "numeric",
+   "tol": 0,
+   "value": 3
+  },
+  {
+   "check": "trajectory_hash",
+   "kind": "trajectory_hash",
+   "scope": "agent_visible_only",
+   "sha256": "2b7dfb087816c929e803a5bd996f5b2c1c88b703d81e623dcbd44d3243871aea"
+  }
+ ],
+ "expectation_version": "golden-v1",
+ "scenario_id": "D-08"
+}

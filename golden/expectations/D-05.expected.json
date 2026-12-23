@@ -1,0 +1,44 @@
+{
+ "assertions": [
+  {
+   "check": "budget_violation_is",
+   "kind": "structure",
+   "violation": "max_interventions"
+  },
+  {
+   "check": "interventions_used",
+   "kind": "numeric",
+   "tol": 0,
+   "value": 40
+  },
+  {
+   "category": "action",
+   "check": "ledger_total",
+   "kind": "numeric",
+   "tol": 0,
+   "value": 80
+  },
+  {
+   "check": "object_count",
+   "count": 4,
+   "kind": "structure"
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 0,
+   "pos": [
+    2,
+    5
+   ]
+  },
+  {
+   "check": "object_count_in_layer",
+   "count": 0,
+   "kind": "structure",
+   "layer": "ground"
+  }
+ ],
+ "expectation_version": "golden-v1",
+ "scenario_id": "D-05"
+}

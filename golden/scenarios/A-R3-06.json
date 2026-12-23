@@ -1,0 +1,73 @@
+{
+ "difficulty": "medium",
+ "env_seed": 1017,
+ "group": "A",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 5,
+   "y": 9
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 5,
+   "y": 8
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 5,
+   "y": 7
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 1
+  }
+ ],
+ "max_steps": 200,
+ "notes": "偏差钉：被压物体现行可推（规格 §1.2 冻结口径未在环境强制）",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {},
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R3-0",
+   "type": "R3"
+  }
+ ],
+ "rules_focus": [
+  "R3"
+ ],
+ "scenario_id": "A-R3-06",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 1
+  }
+ ],
+ "version_added": "golden-v1"
+}

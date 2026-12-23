@@ -1,0 +1,76 @@
+{
+ "difficulty": "simple",
+ "env_seed": 1067,
+ "group": "D",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 5
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 3
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "回滚计费使总账恰达上限",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {
+    "k": 1
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R1-0",
+   "type": "R1"
+  }
+ ],
+ "rules_focus": [],
+ "scenario_id": "D-06",
+ "script": [
+  {
+   "action": "charge",
+   "actor": "experimenter",
+   "amount": 980,
+   "category": "compute"
+  },
+  {
+   "action": "charge",
+   "actor": "experimenter",
+   "amount": 20,
+   "category": "rollback"
+  }
+ ],
+ "version_added": "golden-v1"
+}

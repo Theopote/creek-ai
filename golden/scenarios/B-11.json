@@ -1,0 +1,98 @@
+{
+ "difficulty": "hard",
+ "env_seed": 1052,
+ "group": "B",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 2,
+   "shape": 0,
+   "x": 1,
+   "y": 5
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 2,
+   "shape": 0,
+   "x": 2,
+   "y": 5
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 6,
+   "y": 5
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  }
+ ],
+ "max_steps": 200,
+ "notes": "R7 抑制 R4（显式 target_type，采样域外形态）",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {
+    "target_type": "R4"
+   },
+   "predicate": {
+    "attr": "color",
+    "value": 3
+   },
+   "rule_id": "R7-0",
+   "type": "R7"
+  },
+  {
+   "params": {
+    "effect_color": 2,
+    "effect_dx": 1,
+    "theta": 4,
+    "zone": "left"
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R4-0",
+   "type": "R4"
+  },
+  {
+   "params": {
+    "k": 1
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R1-0",
+   "type": "R1"
+  }
+ ],
+ "rules_focus": [
+  "R7",
+  "R4",
+  "R1"
+ ],
+ "scenario_id": "B-11",
+ "script": [
+  {
+   "action": "toggle",
+   "actor": "experimenter",
+   "object": 3
+  }
+ ],
+ "version_added": "golden-v1"
+}

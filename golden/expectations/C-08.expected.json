@@ -1,0 +1,51 @@
+{
+ "assertions": [
+  {
+   "at_step": 2,
+   "check": "object_at",
+   "kind": "structure",
+   "object": 0,
+   "pos": [
+    5,
+    5
+   ]
+  },
+  {
+   "check": "shift_applied_at",
+   "kind": "structure",
+   "step": 100
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 0,
+   "pos": [
+    4,
+    5
+   ]
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 1,
+   "pos": [
+    4,
+    7
+   ]
+  },
+  {
+   "check": "event_fired",
+   "kind": "structure",
+   "rule_type": "R5",
+   "times": 4
+  },
+  {
+   "check": "param_distance",
+   "kind": "numeric",
+   "tol": 0,
+   "value": 2
+  }
+ ],
+ "expectation_version": "golden-v1",
+ "scenario_id": "C-08"
+}

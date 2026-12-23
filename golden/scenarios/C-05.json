@@ -1,0 +1,132 @@
+{
+ "difficulty": "simple",
+ "env_seed": 1058,
+ "group": "C",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 5
+  },
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 7
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "规则替换 R2->R7(抑制R1)：变更后只走默认 1 格且不联动",
+ "rule_change": {
+  "at_step": 100,
+  "new_rule_set": [
+   {
+    "params": {
+     "target_type": "R1"
+    },
+    "predicate": {
+     "attr": "color",
+     "value": 3
+    },
+    "rule_id": "R7-0",
+    "type": "R7"
+   },
+   {
+    "params": {
+     "k": 2
+    },
+    "predicate": {
+     "attr": "any",
+     "value": null
+    },
+    "rule_id": "R1-0",
+    "type": "R1"
+   }
+  ],
+  "record": {
+   "change_type": "replace",
+   "detail": "R2->R7",
+   "param_distance": 2
+  }
+ },
+ "rule_set": [
+  {
+   "params": {
+    "k": 2
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R1-0",
+   "type": "R1"
+  },
+  {
+   "params": {
+    "link_by": "color"
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R2-0",
+   "type": "R2"
+  }
+ ],
+ "rules_focus": [
+  "R1",
+  "R2"
+ ],
+ "scenario_id": "C-05",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 0
+  },
+  {
+   "action": "wait",
+   "actor": "experimenter",
+   "repeat": 99
+  },
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 0
+  }
+ ],
+ "version_added": "golden-v1"
+}

@@ -1,0 +1,111 @@
+{
+ "difficulty": "simple",
+ "env_seed": 1064,
+ "group": "D",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 5
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 0,
+   "y": 0
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 0
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 4,
+   "y": 0
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 4,
+   "mass": 1,
+   "shape": 0,
+   "x": 6,
+   "y": 0
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 5,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 0
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 6,
+   "mass": 1,
+   "shape": 0,
+   "x": 0,
+   "y": 9
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 7,
+   "mass": 1,
+   "shape": 0,
+   "x": 9,
+   "y": 9
+  }
+ ],
+ "max_steps": 200,
+ "notes": "网格满载 8 物体",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {
+    "k": 1
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R1-0",
+   "type": "R1"
+  }
+ ],
+ "rules_focus": [
+  "R1"
+ ],
+ "scenario_id": "D-03",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 0
+  }
+ ],
+ "version_added": "golden-v1"
+}

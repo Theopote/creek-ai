@@ -1,0 +1,52 @@
+{
+ "assertions": [
+  {
+   "at_step": 1,
+   "check": "object_at",
+   "kind": "structure",
+   "object": 1,
+   "pos": [
+    2,
+    7
+   ]
+  },
+  {
+   "check": "shift_applied_at",
+   "kind": "structure",
+   "step": 100
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 0,
+   "pos": [
+    3,
+    5
+   ]
+  },
+  {
+   "check": "object_at",
+   "kind": "structure",
+   "object": 1,
+   "pos": [
+    2,
+    7
+   ]
+  },
+  {
+   "check": "event_fired",
+   "kind": "structure",
+   "rule_type": "R2",
+   "times": 1
+  },
+  {
+   "check": "rule_types_final",
+   "kind": "structure",
+   "types": [
+    "R1"
+   ]
+  }
+ ],
+ "expectation_version": "golden-v1",
+ "scenario_id": "C-07"
+}

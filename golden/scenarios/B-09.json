@@ -1,0 +1,97 @@
+{
+ "difficulty": "medium",
+ "env_seed": 1050,
+ "group": "B",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 5
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 7
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "孪生对 A：谓词 color=0 匹配走 2 格",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {
+    "k": 2
+   },
+   "predicate": {
+    "attr": "color",
+    "value": 0
+   },
+   "rule_id": "R1-0",
+   "type": "R1"
+  },
+  {
+   "params": {
+    "link_by": "color"
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R2-0",
+   "type": "R2"
+  },
+  {
+   "params": {},
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R3-0",
+   "type": "R3"
+  }
+ ],
+ "rules_focus": [
+  "R1",
+  "R2",
+  "R3"
+ ],
+ "scenario_id": "B-09",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 0
+  }
+ ],
+ "version_added": "golden-v1"
+}

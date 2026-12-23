@@ -1,0 +1,118 @@
+{
+ "difficulty": "hard",
+ "env_seed": 1044,
+ "group": "B",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 7,
+   "y": 9
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 7,
+   "y": 8
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 7,
+   "y": 7
+  },
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 5
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 4,
+   "mass": 1,
+   "shape": 0,
+   "x": 3,
+   "y": 4
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 5,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 1
+  }
+ ],
+ "max_steps": 200,
+ "notes": "倒塌与链式同回合先后结算",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {},
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R3-0",
+   "type": "R3"
+  },
+  {
+   "params": {},
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R6-0",
+   "type": "R6"
+  },
+  {
+   "params": {
+    "k": 1
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R1-0",
+   "type": "R1"
+  }
+ ],
+ "rules_focus": [
+  "R3",
+  "R6",
+  "R1"
+ ],
+ "scenario_id": "B-03",
+ "script": [
+  {
+   "action": "lift",
+   "actor": "experimenter",
+   "object": 1
+  },
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    0,
+    -1
+   ],
+   "object": 3
+  }
+ ],
+ "version_added": "golden-v1"
+}

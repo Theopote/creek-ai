@@ -1,0 +1,113 @@
+{
+ "difficulty": "medium",
+ "env_seed": 1061,
+ "group": "C",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 4,
+   "y": 5
+  },
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 4,
+   "y": 7
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "效应反转 effect_dx +1->-1（大变）",
+ "rule_change": {
+  "at_step": 100,
+  "new_rule_set": [
+   {
+    "params": {
+     "delay": 1,
+     "effect_dx": -1
+    },
+    "predicate": {
+     "attr": "color",
+     "value": 0
+    },
+    "rule_id": "R5-0",
+    "type": "R5"
+   }
+  ],
+  "record": {
+   "change_type": "reverse",
+   "detail": "dx +1->-1",
+   "param_distance": 2
+  }
+ },
+ "rule_set": [
+  {
+   "params": {
+    "delay": 1,
+    "effect_dx": 1
+   },
+   "predicate": {
+    "attr": "color",
+    "value": 0
+   },
+   "rule_id": "R5-0",
+   "type": "R5"
+  }
+ ],
+ "rules_focus": [
+  "R5"
+ ],
+ "scenario_id": "C-08",
+ "script": [
+  {
+   "action": "toggle",
+   "actor": "experimenter",
+   "object": 0
+  },
+  {
+   "action": "wait",
+   "actor": "experimenter",
+   "repeat": 1
+  },
+  {
+   "action": "wait",
+   "actor": "experimenter",
+   "repeat": 98
+  },
+  {
+   "action": "toggle",
+   "actor": "experimenter",
+   "object": 0
+  },
+  {
+   "action": "wait",
+   "actor": "experimenter",
+   "repeat": 1
+  }
+ ],
+ "version_added": "golden-v1"
+}

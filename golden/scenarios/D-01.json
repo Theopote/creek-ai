@@ -1,0 +1,84 @@
+{
+ "difficulty": "simple",
+ "env_seed": 1062,
+ "group": "D",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 0,
+   "y": 0
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 3
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "角格向外推非法、状态不变、扣 1 能量",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {
+    "k": 1
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R1-0",
+   "type": "R1"
+  }
+ ],
+ "rules_focus": [
+  "R1"
+ ],
+ "scenario_id": "D-01",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    -1,
+    0
+   ],
+   "object": 0
+  },
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    0,
+    -1
+   ],
+   "object": 0
+  }
+ ],
+ "version_added": "golden-v1"
+}

@@ -1,0 +1,73 @@
+{
+ "difficulty": "medium",
+ "env_seed": 1016,
+ "group": "A",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 5,
+   "y": 9
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 5,
+   "y": 8
+  },
+  {
+   "color": 2,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 1,
+   "y": 1
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 1
+  }
+ ],
+ "max_steps": 200,
+ "notes": "偏差钉：push 移走唯一支撑后上层悬空不落，与 R3 意图不符待裁决",
+ "rule_change": null,
+ "rule_set": [
+  {
+   "params": {},
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R3-0",
+   "type": "R3"
+  }
+ ],
+ "rules_focus": [
+  "R3"
+ ],
+ "scenario_id": "A-R3-05",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    1,
+    0
+   ],
+   "object": 0
+  }
+ ],
+ "version_added": "golden-v1"
+}

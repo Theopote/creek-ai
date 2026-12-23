@@ -67,7 +67,15 @@ class GridWorldEnv:
     """协议环境。reset(seed, rule_set_id) / step(action) / register_prediction。"""
 
     def __init__(self, stage: str = "intervene", difficulty: Optional[str] = None,
-                 permutation: Optional[dict] = None, shift: bool = False):
+                 permutation: Optional[dict] = None, shift: bool = False,
+                 scheduled_change_step: Optional[int] = None,
+                 scheduled_rule_set: Optional[list] = None,
+                 scheduled_change_record: Optional[dict] = None):
+        # 确定性变天注入（金标准 C 组，评估方资产）：步数到达时整表
+        # 替换规则集并记 shift_record；正式实验不用此通道（随机变天）。
+        self.scheduled_change_step = scheduled_change_step
+        self.scheduled_rule_set = scheduled_rule_set
+        self.scheduled_change_record = scheduled_change_record or {}
         self.stage = stage
         self.difficulty = difficulty
         # 评估方字段：本回合实际难度（多样性协变量分层用，协议 2.3），
@@ -414,6 +422,19 @@ class GridWorldEnv:
         self.step_count += 1
         self._settle_delayed(firings)
         audit.rule_firings = firings
+        # 确定性变天注入（金标准）：步数到达即替换，不提前不滞后
+        if self.scheduled_change_step is not None \
+                and self.step_count >= self.scheduled_change_step \
+                and self.shift_record is None:
+            if self.scheduled_rule_set is not None:
+                self.rules = copy.deepcopy(self.scheduled_rule_set)
+            self.shift_record = {
+                "step": self.step_count,
+                "change_type": self.scheduled_change_record.get(
+                    "change_type", "scheduled"),
+                "detail": self.scheduled_change_record.get("detail", ""),
+                "param_distance": self.scheduled_change_record.get(
+                    "param_distance", 0.0)}
         # 变天变更（协议 2.5）：时点到达时变更规则，不通知智能体
         if self._shift_step is not None and self.step_count >= self._shift_step \
                 and self.shift_record is None:

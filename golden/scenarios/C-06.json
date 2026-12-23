@@ -1,0 +1,127 @@
+{
+ "difficulty": "simple",
+ "env_seed": 1059,
+ "group": "C",
+ "initial_layout": [
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 0,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 5
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 1,
+   "mass": 1,
+   "shape": 0,
+   "x": 3,
+   "y": 4
+  },
+  {
+   "color": 0,
+   "hidden": 0,
+   "id": 2,
+   "mass": 1,
+   "shape": 0,
+   "x": 2,
+   "y": 2
+  },
+  {
+   "color": 1,
+   "hidden": 0,
+   "id": 3,
+   "mass": 1,
+   "shape": 0,
+   "x": 3,
+   "y": 1
+  },
+  {
+   "color": 3,
+   "hidden": 0,
+   "id": 4,
+   "mass": 1,
+   "shape": 0,
+   "x": 8,
+   "y": 8
+  }
+ ],
+ "max_steps": 200,
+ "notes": "规则新增 R6：变更前无链式、变更后链式生效",
+ "rule_change": {
+  "at_step": 100,
+  "new_rule_set": [
+   {
+    "params": {
+     "k": 1
+    },
+    "predicate": {
+     "attr": "any",
+     "value": null
+    },
+    "rule_id": "R1-0",
+    "type": "R1"
+   },
+   {
+    "params": {},
+    "predicate": {
+     "attr": "any",
+     "value": null
+    },
+    "rule_id": "R6-0",
+    "type": "R6"
+   }
+  ],
+  "record": {
+   "change_type": "add_remove",
+   "detail": "add R6",
+   "param_distance": 1
+  }
+ },
+ "rule_set": [
+  {
+   "params": {
+    "k": 1
+   },
+   "predicate": {
+    "attr": "any",
+    "value": null
+   },
+   "rule_id": "R1-0",
+   "type": "R1"
+  }
+ ],
+ "rules_focus": [
+  "R6"
+ ],
+ "scenario_id": "C-06",
+ "script": [
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    0,
+    -1
+   ],
+   "object": 0
+  },
+  {
+   "action": "wait",
+   "actor": "experimenter",
+   "repeat": 99
+  },
+  {
+   "action": "push",
+   "actor": "experimenter",
+   "direction": [
+    0,
+    -1
+   ],
+   "object": 2
+  }
+ ],
+ "version_added": "golden-v1"
+}

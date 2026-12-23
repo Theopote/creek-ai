@@ -4,6 +4,9 @@
 纯 Python 标准库实现。占位与未实现项见 README。
 """
 from .agent import SystemConfig, TanjieAgent
+from .bf01 import (BF01Result, SeedEffectSummary, joint_verdict,
+                   seed_effect_summary)
+from .bf01 import bayes_factor_01 as bf01_bayes_factor
 from .env import AgentInterface, GridWorldEnv, make_agent_interface
 from .runner import run_episode, run_experiment, write_artifacts
 from .stats import (hierarchical_paired_analysis, paired_systems_bootstrap,
@@ -16,5 +19,7 @@ __all__ = ["GridWorldEnv", "AgentInterface", "make_agent_interface",
            "build_agent", "run_episode", "run_experiment", "write_artifacts",
            "hierarchical_paired_analysis", "paired_systems_bootstrap",
            "simulate_power", "power_table",
-           "recommend_scale", "stratified_paired_analysis"]
+           "recommend_scale", "stratified_paired_analysis",
+           "SeedEffectSummary", "BF01Result", "seed_effect_summary",
+           "bf01_bayes_factor", "joint_verdict"]
 __version__ = "0.1.0-draft"

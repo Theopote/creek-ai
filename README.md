@@ -75,7 +75,7 @@ artifacts/        冒烟运行留档 JSON（审计/预测登记/种子清单/失
 | 结构可塑性 | modules.StructuralPlasticity | 诊断→沙盒留出验证→提交/回滚计费 | 启发式诊断占位（O2）；沙盒为真实留出比较；候选结构仅一种条件节点 |
 | 情景/语义记忆 | modules.Episodic/SemanticMemory | 事件四元组、重放巩固 | 真实骨架；保留策略占位 |
 | 不确定性与校准 | modules.UncertaintyEstimator | epistemic/aleatoric 分解、弃权 | 近似分解占位；弃权阈值可触发、率上限强制；未做频率校准 |
-| 评估与回归测试 | modules.EvaluationHarness | 结构提交门控、失败留档 | 门控真实；金标准集为空 |
+| 评估与回归测试 | modules.EvaluationHarness | 结构提交门控、失败留档 | 门控真实；金标准集见 golden/（评估方资产，智能体不引用） |
 | 安全约束层 | modules.SafetyConstraints | 硬约束检查、事后审计 | 能量下限/预算真实；红线待定 |
 | 社会学习接口 | modules.SocialLearningInterface | 借入模型、信任权重 | 接口占位；心智理论未实现 |
 
@@ -179,11 +179,11 @@ python3 run_smoke.py --episodes 2           # 八系统冒烟（默认 200 步/�
 - 不确定性分解为样本量衰减近似，未做频率校准（calibration_version=uncalibrated-v0）；弃权阈值 0.55 已写入协议 v1.1 冻结（6.5）。
 - 社会学习仅接口与信任权重更新；心智理论、共同注意未实现。
 - B-oracle 为占位（只观察），不访问封存集；须由独立保管方提供。
-- 评估金标准场景集为空；门控仅依据沙盒结果。
+- 评估金标准场景集已建立（golden/，70 场景 A42/B12/C8/D8，manifest 哈希登记、期望归因门控、70/70 全过；规格 docs/golden-spec.md 来源 Mlin，[待冻结] 配比/纪律/门控未经双方冻结；A 组难度真值标注、R3 悬空与被压可推两处环境偏差已钉场景待裁决）。全过非泛化证据。
 - 稳态设定点先验给定；完整性/传感器健康恒为 1。
 - toggle 延迟效应的结构化预测只记即时位移，延迟分布未评分。
 - 观察关规则陈述已给类型集合 F1 评分，参数正确性未评；观察期智能体不从探针结果学习，陈述多为空（F1=0，如实暴露）。
-- BF01 未实现（metrics.bayes_factor_01 返回 None），证伪判定仅依据 TOST 与 ECE。
+- BF01 已实现（tanjie/bf01.py，种子层级汇总、Cauchy 主先验 0.707 三档敏感性、prior_sensitive、ROPE 次级、TOST 六行冲突矩阵；规格 docs/bf01-spec.md 来源 Mlin，[待冻结] 条目未经双方冻结，正式结论不得引用；sd_ref=0.15 仅 Brier 量级，逐指标参照 SD 待冻结）。
 - 分层统计模型已实现（stats.py，协议第 12 节前置第 2 项关闭）：
   配对差异 = mu + 种子随机效应 + 回合残差，方差成分矩估计（非 REML）、
   modified Hartung-Knapp 标准误、t 检验（df=S-1）、两阶段层级
@@ -234,6 +234,8 @@ python3 run_smoke.py --episodes 2           # 八系统冒烟（默认 200 步/�
 - 计算成本表、TOST 原始界、弃权阈值已整表写入协议 v1.1 并冻结
   （2026-12-23，docs/protocol-v1.1.md）；常数性质为约定而非物理测量，
   正式分析须附 ±50% 缩放敏感性（协议 4.1）。
+
+第 12 节前置状态（增量4，2026-12-23）：BF01 与金标准集已实现（规格待冻结，见上）；剩余 R8/封存集独立保管方与组合哈希、判定脚本哈希登记两项未关闭，正式仿真仍须报规模等 WL 确认。
 
 开放问题在代码中的位置（规格 9.7）：
 - O1 多目标仲裁：modules.IntrinsicMotivation 固定权重处 TODO。
