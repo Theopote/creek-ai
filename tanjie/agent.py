@@ -1,0 +1,431 @@
+"""智能体组装与学习循环状态机（规格 2.2、协议第 3 节）。
+
+状态机：OBSERVE→PREDICT→SELECT_INTERVENTION→ACT/ABSTAIN→ATTRIBUTE→UPDATE
+→CONSOLIDATE/STRUCTURAL_CHANGE→SANDBOX_VALIDATE→COMMIT/ROLLBACK→EVALUATE
+八个系统版本差异仅在模块开关（systems.py 配置）。
+
+审查修复 A/4/5/6：
+- act 只接收窄接口 AgentInterface（env.make_agent_interface），
+  结构上不可达规则集/审计/隐藏类别；
+- 每步计算能耗按 costs.py 约定常数折算，经接口记入环境总账
+  （compute/rollback/consolidation 分类）并参与回合内预算强制；
+- 结构可塑性走真实沙盒留出验证，拒绝回滚收费进总账；
+- 不确定性弃权可触发且弃权率前缀配额 ≤30% 强制；
+- 非干预步登记反事实探针预测，评估方侧评分（观察关有分数）。
+"""
+from __future__ import annotations
+
+import math
+import random
+import statistics
+from dataclasses import dataclass
+from typing import Optional
+
+from . import modules as M
+from .env import MAX_INTERVENTIONS, AgentInterface, make_agent_interface
+from .types import Action, Observation, PredictionDistribution
+
+
+@dataclass
+class SystemConfig:
+    """系统版本组装配置：模块开关（协议第 3 节、10.3、10.5）。"""
+
+    name: str
+    can_intervene: bool = True
+    intrinsic_motivation: bool = True
+    structural_plasticity: bool = True
+    homeostasis: bool = True
+    random_intervention: bool = False
+    greedy_info_gain: bool = False  # G 基线：信息增益贪心
+    pretrain_samples: int = 0       # B-vis：10000（协议第 3 节），冒烟可调小
+    frozen_topology: bool = False
+    placeholder: bool = False       # B-oracle 仅参照占位
+    description: str = ""
+
+
+class TanjieAgent:
+    """十模块组装的智能体。C 为完整版占位学习器，接口真实。"""
+
+    def __init__(self, config: SystemConfig, seed: int = 0):
+        self.config = config
+        self.rng = random.Random(seed)
+        self.homeostasis = M.HomeostaticRegulator(enabled=config.homeostasis)
+        self.intrinsic = M.IntrinsicMotivation(enabled=config.intrinsic_motivation)
+        self.scm = M.StructuralCausalModel()
+        self.intervention = M.ActiveIntervention()
+        self.plasticity = M.StructuralPlasticity(
+            enabled=config.structural_plasticity and not config.frozen_topology)
+        self.episodic = M.EpisodicMemory()
+        self.semantic = M.SemanticMemory()
+        self.uncertainty = M.UncertaintyEstimator()
+        self.evaluation = M.EvaluationHarness()
+        self.safety = M.SafetyConstraints()
+        self.social = M.SocialLearningInterface()
+        self.state_trace: list[str] = []
+        self.pretrain_energy = 0.0
+        # 弃权配额计数（每回合重置，begin_episode）
+        self._episode_steps = 0
+        self._episode_abstentions = 0
+
+    def begin_episode(self, stage: str = "", max_steps: int = 200) -> None:
+        """回合开始重置弃权配额计数（运行器每回合调用）。"""
+        self._episode_steps = 0
+        self._episode_abstentions = 0
+
+    # ---------- 计算能耗会计（审查修复第 4 条） ----------
+    def _modules(self) -> list:
+        return [self.homeostasis, self.intrinsic, self.scm, self.intervention,
+                self.plasticity, self.episodic, self.semantic,
+                self.uncertainty, self.evaluation, self.safety, self.social]
+
+    def total_compute_energy(self) -> float:
+        return sum(m.compute_energy for m in self._modules())
+
+    def _abstention_allowed(self) -> bool:
+        """弃权率前缀配额：含本步在内弃权占比 ≤30% 才允许（协议 6.5）。
+
+        前缀约束严于全回合约束，保证任意终止时点弃权率不超上限。
+        """
+        current_step_number = self._episode_steps + 1
+        return (self._episode_abstentions + 1) <= \
+            M.UncertaintyEstimator.ABSTENTION_RATE_CAP * current_step_number
+
+    # ---------- B-vis 预训练接口（协议第 3 节、10.3） ----------
+    def pretrain(self, env_factory, samples: Optional[int] = None,
+                 steps_per_sample: int = 200) -> dict:
+        """在可见集规则家族样本上预训练计数模型，考试期拓扑冻结。
+
+        协议规模 10000 样本 × 200 步；冒烟传小样本。
+        能耗按实际步均成本折算（审查修复第 6 条）：每样本实际
+        动作+计算总账求和，报告步均成本与样本间变异的 95% 区间，
+        不再用每步 1 能量的低估近似。
+        """
+        n = self.config.pretrain_samples if samples is None else samples
+        total_steps = 0
+        sample_energies: list[float] = []
+        for i in range(n):
+            env = env_factory()
+            obs = env.reset(seed=100000 + i, rule_set_id=f"pretrain-{i}")
+            interface = make_agent_interface(env)
+            for _ in range(min(steps_per_sample, 40)):  # 干预上限 40/回合
+                action = self._random_push(obs)
+                if action is None:
+                    break
+                before = {o.id: (o.x, o.y, o.color, o.shape, o.mass)
+                          for o in obs.objects}
+                target = next(o for o in obs.objects if o.id == action.obj_id)
+                mark = self.total_compute_energy()
+                dist = self.scm.predict_displacement(
+                    target.color, target.shape, target.mass)
+                interface.register_prediction(action, PredictionDistribution(
+                    variable=f"displacement[obj{target.id}]",
+                    displacement_dist=dict(dist),
+                    trigger_prob=self.scm.predict_trigger(target.color),
+                    timestamp=obs.step))
+                planning_compute = self.total_compute_energy() - mark
+                obs, cost, done, feedback = interface.step(
+                    action, compute_energy=planning_compute)
+                if feedback.budget_violation:
+                    break
+                mark = self.total_compute_energy()
+                self._learn_from(before, obs, action)
+                interface.charge_energy(
+                    self.total_compute_energy() - mark, "compute")
+                total_steps += 1
+                if done:
+                    break
+            sample_energies.append(env.energy_used)
+        self.pretrain_energy = sum(sample_energies)
+        per_step = self.pretrain_energy / total_steps if total_steps else 0.0
+        if len(sample_energies) >= 2:
+            se_total = statistics.stdev(sample_energies) * math.sqrt(len(sample_energies))
+            interval = [max(0.0, self.pretrain_energy - 1.96 * se_total),
+                        self.pretrain_energy + 1.96 * se_total]
+        else:
+            interval = [self.pretrain_energy, self.pretrain_energy]
+        return {"samples": n, "steps": total_steps,
+                "pretrain_energy": self.pretrain_energy,
+                "energy_per_step": per_step,
+                "energy_per_sample_mean": (self.pretrain_energy / n if n else 0.0),
+                "pretrain_energy_interval_95": interval,
+                "energy_basis": "actual_action_plus_compute_ledger"}
+
+    def _random_push(self, obs: Observation) -> Optional[Action]:
+        occupied = {(o.x, o.y) for o in obs.objects if not o.held}
+        options = []
+        for o in obs.objects:
+            if o.held:
+                continue
+            for dx, dy in M.ActiveIntervention.DIRECTIONS:
+                nx, ny = o.x + dx, o.y + dy
+                if 0 <= nx < 10 and 0 <= ny < 10 and (nx, ny) not in occupied:
+                    options.append(Action("push", o.id, (dx, dy)))
+        return self.rng.choice(options) if options else None
+
+    # ---------- 学习更新 ----------
+    def _learn_from(self, before: dict, obs: Observation,
+                    action: Action) -> Optional[dict]:
+        """仅从可见观测转移学习（审查修复 3：不读规则触发信息）。"""
+        if action.type != "push" or action.obj_id is None or action.direction is None:
+            return None
+        b = before.get(action.obj_id)
+        after = {o.id: o for o in obs.objects}
+        a = after.get(action.obj_id)
+        if b is None or a is None:
+            return None
+        dx, dy = action.direction
+        displacement = (a.x - b[0]) * dx + (a.y - b[1]) * dy
+        linked = any(
+            o.id != action.obj_id and o.id in before
+            and (o.x, o.y) != (before[o.id][0], before[o.id][1])
+            for o in obs.objects)
+        residual = self.scm.update_from_transition(
+            b[2], b[3], displacement, linked, mass=b[4])
+        return {"displacement": displacement, "linked": linked,
+                "residual": residual,
+                "features": {"color": b[2], "shape": b[3], "mass": b[4]}}
+
+    def rule_statement(self) -> dict:
+        """观察关结束提交规则陈述（协议第 5 节）：预测的规则类型与参数（占位推断）。"""
+        statement = {}
+        for (color, shape), counts in self.scm.displacement_counts.items():
+            if counts:
+                mode = counts.most_common(1)[0][0]
+                if mode != "1":
+                    statement[f"R1[color={color},shape={shape}]"] = {"k": int(mode)}
+        if M.StructuralCausalModel.CONDITIONAL_NODE in self.scm.active_nodes:
+            for (color, shape, mass), counts in self.scm.conditional_counts.items():
+                if sum(counts.values()) >= 2:
+                    mode = counts.most_common(1)[0][0]
+                    if mode != "1":
+                        statement[f"R1[color={color},shape={shape},mass={mass}]"] = \
+                            {"k": int(mode), "conditional_on": "mass"}
+        for color, (hit, total) in self.scm.linkage_counts.items():
+            if total >= 3 and hit / total > 0.5:
+                statement[f"R2[color={color}]"] = {"link_by": "color"}
+        return statement
+
+    # ---------- 单步学习循环 ----------
+    def act(self, interface: AgentInterface, obs: Observation,
+            stage: str) -> tuple[Observation, dict]:
+        """执行一个学习循环步，返回 (新观测, 步记录)。
+
+        interface 为窄接口（审查修复 A）：智能体结构上不可达环境内部。
+        """
+        trace = ["OBSERVE"]
+        record: dict = {"stage": stage, "step": obs.step, "abstained": False}
+        charges: dict[str, float] = {}
+        step_mark = self.total_compute_energy()
+        homeo = self.homeostasis.update(obs, self.scm.prediction_stability()) \
+            if self.homeostasis.enabled else {"margin": 1.0, "survival_mode": False}
+        record["homeostasis"] = homeo
+        can_intervene = self.config.can_intervene and stage != "observe" \
+            and not self.config.placeholder
+
+        def finish(new_obs, trace_tail):
+            self._episode_steps += 1
+            record["energy_charges"] = charges
+            record["compute_energy"] = self.total_compute_energy() - step_mark
+            self.state_trace.extend(trace_tail)
+            record["state_trace"] = trace_tail
+            return new_obs, record
+
+        if not can_intervene:
+            # A/D/B-oracle 占位/观察关：仅 observe/wait；D 内在动机空转计费
+            if self.config.name == "D" and self.intrinsic.enabled:
+                cands = self.intervention.candidates(obs, self.scm, self.uncertainty)
+                for c in cands:
+                    self.intrinsic.score(c, homeo["margin"])  # 空转并计费（协议第 3 节）
+            # 反事实探针预测（审查修复第 6 条）：登记结构化预测，
+            # 评估方按真值规则评分，观察关不再无分数。
+            probe = None
+            if obs.objects:
+                focal = obs.objects[obs.step % len(obs.objects)]
+                dist = self.scm.predict_displacement(
+                    focal.color, focal.shape, focal.mass)
+                probe_action = Action("push", focal.id, (1, 0))
+                interface.register_prediction(probe_action, PredictionDistribution(
+                    variable=f"observe_probe_displacement[obj{focal.id}]",
+                    displacement_dist=dict(dist),
+                    trigger_prob=self.scm.predict_trigger(focal.color),
+                    timestamp=obs.step))
+                probe = {"obj_id": focal.id, "color": focal.color,
+                         "shape": focal.shape, "mass": focal.mass,
+                         "predicted_dist": dist,
+                         "confidence": max(dist.values())}
+            action = Action("observe")
+            trace += ["PREDICT", "ABSTAIN"]
+            planning_compute = self.total_compute_energy() - step_mark
+            new_obs, cost, done, feedback = interface.step(
+                action, compute_energy=planning_compute)
+            charges["compute"] = planning_compute if not feedback.budget_violation else 0.0
+            record.update({"action": action.to_dict(), "cost": cost,
+                           "done": done, "step_feedback": feedback.to_dict(),
+                           "observe_probe": probe})
+            return finish(new_obs, trace + ["EVALUATE"])
+
+        trace.append("PREDICT")
+        if interface.interventions_used >= MAX_INTERVENTIONS:
+            # 干预配额耗尽后不再规划（计算能量真实计费，审查修复第 4 条：
+            # 继续候选生成+评分只烧预算不产生干预）
+            trace.append("SELECT_INTERVENTION")
+            planning_compute = self.total_compute_energy() - step_mark
+            new_obs, cost, done, feedback = interface.step(
+                Action("wait"), compute_energy=planning_compute)
+            charges["compute"] = planning_compute if not feedback.budget_violation else 0.0
+            record.update({"action": {"type": "wait"}, "cost": cost, "done": done,
+                           "step_feedback": feedback.to_dict(),
+                           "abstain_reason": "intervention_budget_exhausted"})
+            return finish(new_obs, trace + ["ABSTAIN", "EVALUATE"])
+        candidates = self.intervention.candidates(obs, self.scm, self.uncertainty)
+        trace.append("SELECT_INTERVENTION")
+        if not candidates:
+            planning_compute = self.total_compute_energy() - step_mark
+            new_obs, cost, done, feedback = interface.step(
+                Action("wait"), compute_energy=planning_compute)
+            charges["compute"] = planning_compute if not feedback.budget_violation else 0.0
+            record.update({"action": {"type": "wait"}, "cost": cost, "done": done,
+                           "step_feedback": feedback.to_dict()})
+            return finish(new_obs, trace + ["ABSTAIN", "EVALUATE"])
+        if self.config.random_intervention:
+            proposal = self.rng.choice(candidates)  # E：干预均匀随机（协议第 3 节）
+        elif self.config.greedy_info_gain:
+            proposal = max(candidates,
+                           key=lambda c: c.expected_information_gain / max(c.expected_cost, 1e-9))
+        elif self.intrinsic.enabled:
+            proposal = max(candidates, key=lambda c: self.intrinsic.score(c, homeo["margin"]))
+        else:
+            proposal = candidates[0]
+        # 安全约束检查（规格 3.9）
+        ok, reason = self.safety.check(proposal, obs, interface.interventions_used,
+                                       MAX_INTERVENTIONS)
+        if not ok or homeo["survival_mode"]:
+            trace.append("ABSTAIN")
+            planning_compute = self.total_compute_energy() - step_mark
+            new_obs, cost, done, feedback = interface.step(
+                Action("wait"), compute_energy=planning_compute)
+            charges["compute"] = planning_compute if not feedback.budget_violation else 0.0
+            record.update({"action": {"type": "wait"}, "cost": cost, "done": done,
+                           "step_feedback": feedback.to_dict(),
+                           "abstain_reason": reason})
+            return finish(new_obs, trace + ["EVALUATE"])
+        # 不确定性弃权（审查修复第 6 条）：置信度低于阈值且配额允许
+        dist = proposal.predicted_distribution.displacement_dist
+        confidence = max(dist.values())
+        if self.uncertainty.enabled and self.uncertainty.should_abstain(dist) \
+                and self._abstention_allowed():
+            trace.append("ABSTAIN")
+            self._episode_abstentions += 1
+            planning_compute = self.total_compute_energy() - step_mark
+            new_obs, cost, done, feedback = interface.step(
+                Action("wait"), compute_energy=planning_compute)
+            charges["compute"] = planning_compute if not feedback.budget_violation else 0.0
+            record.update({"action": {"type": "wait"}, "cost": cost, "done": done,
+                           "step_feedback": feedback.to_dict(),
+                           "abstained": True,
+                           "abstain_reason": "uncertainty",
+                           "abstain_confidence": confidence,
+                           "abstain_predicted_dist": dist})
+            return finish(new_obs, trace + ["EVALUATE"])
+
+        trace.append("ACT")
+        before = {o.id: (o.x, o.y, o.color, o.shape, o.mass) for o in obs.objects}
+        prediction_id = interface.register_prediction(
+            proposal.action, proposal.predicted_distribution)
+        planning_compute = self.total_compute_energy() - step_mark
+        new_obs, cost, done, feedback = interface.step(
+            proposal.action, compute_energy=planning_compute)
+        charges["compute"] = planning_compute if not feedback.budget_violation else 0.0
+        if feedback.budget_violation:
+            record.update({"action": proposal.action.to_dict(), "cost": cost,
+                           "done": True, "step_feedback": feedback.to_dict(),
+                           "prediction_id": prediction_id})
+            return finish(new_obs, trace + ["EVALUATE"])
+        trace.append("ATTRIBUTE")
+        post_mark = self.total_compute_energy()
+        learned = self._learn_from(before, new_obs, proposal.action)
+        if learned is None and proposal.action.type == "toggle":
+            # toggle 的结构化预测结果：目标物体即时位移类别（延迟效应另计，TODO）
+            # linked 仅由可见观测推断：其他物体位置是否变化
+            linked = any(o.id != proposal.action.obj_id and o.id in before
+                         and (o.x, o.y) != (before[o.id][0], before[o.id][1])
+                         for o in new_obs.objects)
+            target_before = before.get(proposal.action.obj_id, (0, 0, 0, 0, 1))
+            learned = {"displacement": 0, "linked": linked, "residual": 0.0,
+                       "features": {"color": target_before[2],
+                                    "shape": target_before[3],
+                                    "mass": target_before[4]}}
+        trace.append("UPDATE")
+        if learned:
+            cat = str(max(-2, min(2, learned["displacement"])))
+            correct = max(dist, key=dist.get) == cat
+            self.uncertainty.record_outcome(confidence, correct)
+            record["outcome"] = {"displacement_category": cat,
+                                 "predicted_dist": dist,
+                                 "confidence": confidence, "correct": correct,
+                                 "linked_visible": learned["linked"]}
+            self.episodic.store({"action": proposal.action.to_dict(),
+                                 "prediction": dist, "outcome": cat,
+                                 "cost": cost,
+                                 "linked_visible": learned["linked"],
+                                 **learned["features"]})
+        # 结构可塑性：诊断→沙盒留出验证→提交/回滚收费（规格 9.3、修复第 5 条）
+        structural = None
+        rollback_charge = 0.0
+        if self.plasticity.enabled:
+            diagnosis = self.plasticity.diagnose(self.scm, obs.step)
+            if diagnosis is not None:
+                trace.append("STRUCTURAL_CHANGE")
+                prop = self.plasticity.propose_and_validate(
+                    self.scm, diagnosis, self.episodic.events)
+                trace.append("SANDBOX_VALIDATE")
+                sandbox = prop.sandbox_validation_result or {}
+                if self.evaluation.gate_structural_commit(prop) and \
+                        self.plasticity.commit(self.scm, prop):
+                    trace.append("COMMIT")
+                    structural = {"committed": True, "diff": prop.diff,
+                                  "sandbox_validation": sandbox}
+                elif sandbox.get("reason") in ("insufficient_data", "already_active"):
+                    structural = {"committed": False, "reason": sandbox.get("reason"),
+                                  "sandbox_validation": sandbox}
+                else:
+                    trace.append("ROLLBACK")
+                    rollback_charge = self.plasticity.rollback(self.scm)
+                    structural = {"committed": False,
+                                  "reason": sandbox.get("reason"),
+                                  "sandbox_validation": sandbox,
+                                  "rollback_energy": rollback_charge}
+        # 步后计算（学习/诊断/沙盒/门控）记入总账 compute 并强制
+        post_compute = self.total_compute_energy() - post_mark
+        if rollback_charge:
+            # 回滚计算已含在 rollback_charge 内，避免重复计入 compute
+            from . import costs as _costs
+            post_compute -= _costs.compute_cost("rollback_compute")
+        charge_feedback = interface.charge_energy(post_compute, "compute")
+        charges["compute"] = charges.get("compute", 0.0) + \
+            (post_compute if not charge_feedback.budget_violation else 0.0)
+        if rollback_charge and not charge_feedback.budget_violation:
+            rb_feedback = interface.charge_energy(rollback_charge, "rollback")
+            charges["rollback"] = rollback_charge \
+                if not rb_feedback.budget_violation else 0.0
+            if rb_feedback.budget_violation:
+                charge_feedback = rb_feedback
+        if obs.step % 20 == 19 and not charge_feedback.budget_violation:
+            trace.append("CONSOLIDATE")
+            consol_mark = self.total_compute_energy()
+            self.semantic.consolidate(self.episodic)
+            consol_energy = self.total_compute_energy() - consol_mark
+            consol_feedback = interface.charge_energy(consol_energy, "consolidation")
+            charges["consolidation"] = consol_energy \
+                if not consol_feedback.budget_violation else 0.0
+            if consol_feedback.budget_violation:
+                charge_feedback = consol_feedback
+        trace.append("EVALUATE")
+        self.safety.audit(proposal.action, cost)
+        record.update({"action": proposal.action.to_dict(), "cost": cost,
+                       "done": done or charge_feedback.done,
+                       "step_feedback": feedback.to_dict(),
+                       "charge_feedback": charge_feedback.to_dict(),
+                       "prediction_id": prediction_id,
+                       "structural_change": structural})
+        return finish(new_obs, trace)

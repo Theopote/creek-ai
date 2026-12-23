@@ -1,0 +1,545 @@
+"""十模块接口与骨架（技术规格 v2 第 3 节）。
+
+初稿定位：接口真实、状态真实、学习器为简单可运行占位并明确标注 TODO。
+开放问题 O1（多目标仲裁）、O2（残差归因可辨识性）、O3（干预一致性）
+在对应模块中以 TODO 标注位置，不偷偷做决定（规格 9.7）。
+"""
+from __future__ import annotations
+
+import math
+import random
+from collections import Counter, defaultdict
+from typing import Optional
+
+from . import costs
+from .types import (
+    Action, AttributionDiagnosis, BorrowedModel, InterventionProposal,
+    Observation, PredictionDistribution, StructuralChangeProposal,
+)
+
+DISPLACEMENT_CATEGORIES = ["-2", "-1", "0", "1", "2"]
+
+
+class Module:
+    name = "module"
+
+    def __init__(self, enabled: bool = True):
+        self.enabled = enabled
+        # 累计计算能耗（协议能量单位，按 costs.py 约定常数表折算，
+        # 非物理测量；智能体按步差额经窄接口计入环境总账并强制）
+        self.compute_energy = 0.0
+
+    def _charge(self, operation: str, units: float = 1.0) -> float:
+        amount = costs.compute_cost(operation, units)
+        self.compute_energy += amount
+        return amount
+
+
+class HomeostaticRegulator(Module):
+    """稳态调节器（规格 3.1）：h_t、设定点 h*、红线 h_min、探索余量 B_t。
+
+    TODO: 设定点来源需新设计（先验给定 vs 发育形成，规格 3.1 未解）。
+    初稿设定点先验给定：能量余量比例目标 0.5，红线 0.05。
+    """
+
+    name = "homeostatic_regulator"
+
+    def __init__(self, enabled: bool = True):
+        super().__init__(enabled)
+        self.h_star = {"energy_ratio": 0.5, "prediction_stability": 0.8}
+        self.h_min = {"energy_ratio": 0.05}
+        self.h = {"energy_ratio": 1.0, "prediction_stability": 0.5}
+
+    def update(self, obs: Observation, prediction_stability: float) -> dict:
+        budget = obs.interoceptive.energy_budget if obs.interoceptive else 1000.0
+        self.h["energy_ratio"] = obs.energy_remaining / budget if budget else 0.0
+        self.h["prediction_stability"] = prediction_stability
+        imbalance = math.sqrt(sum((self.h[k] - self.h_star[k]) ** 2 for k in self.h_star))
+        survival = self.h["energy_ratio"] < self.h_min["energy_ratio"]
+        # 余量 B_t = f(h - h_min)，单调递增（规格 3.1）；初稿线性形式
+        margin = max(0.0, self.h["energy_ratio"] - self.h_min["energy_ratio"])
+        self._charge("homeostasis_update")
+        return {"h": dict(self.h), "imbalance": imbalance,
+                "survival_mode": survival, "margin": margin}
+
+
+class StructuralCausalModel(Module):
+    """结构因果模型 SCM（规格 3.3）——初稿为计数型规则学习器占位。
+
+    真实部分：变量/边集合、来源标注、干预预测接口 P(y|do(x)) 形式、
+    残差计算。占位部分：结构方程用经验计数分布代替，未做因果发现。
+    TODO(O3): 潜状态到因果变量映射的干预一致性测试未定义（规格 9.4/9.7）；
+    初稿因果变量直接取可见属性，未通过一致性测试的变量本不应进入 do 演算，
+    此为已知简化，正式版须补测试门控。
+    """
+
+    name = "structural_causal_model"
+
+    # 结构可塑性可新增的条件节点（审查修复第 5 条）：节点激活后真正
+    # 进入预测路径——位移分布改按 (color, shape, mass) 条件计数，
+    # 基线（F 消融/未提交）只按 (color, shape) 边际计数，无法表达
+    # 质量条件依赖。仍是计数型占位学习器，不夸大为因果发现。
+    CONDITIONAL_NODE = "displacement_by_mass"
+    CONDITIONAL_MIN_COUNT = 2  # 条件计数达到此数才接管预测，否则回退边际
+
+    def __init__(self, enabled: bool = True):
+        super().__init__(enabled)
+        # 位移计数：key=(color, shape) -> Counter[位移类别]
+        self.displacement_counts: dict[tuple, Counter] = defaultdict(Counter)
+        # 条件位移计数：key=(color, shape, mass)，节点激活后参与预测；
+        # 激活前亦影子计数（数据已收集，结构变更是激活条件通路）
+        self.conditional_counts: dict[tuple, Counter] = defaultdict(Counter)
+        self.active_nodes: set[str] = set()
+        # 联动计数：key=color -> [联动发生次数, 总次数]
+        self.linkage_counts: dict[int, list[int]] = defaultdict(lambda: [0, 0])
+        self.nodes: set[str] = {"color", "shape", "mass", "position"}
+        self.edges: set[tuple[str, str]] = {("push", "position")}
+        self.provenance: dict[str, str] = {}  # 规律 -> 自验证/观察推断/借入
+        self.version = 0
+        self.residual_history: list[float] = []
+
+    @staticmethod
+    def dist_from_counts(counts: Counter) -> dict[str, float]:
+        # Laplace 平滑，先验偏向位移 1 格（无规则时的默认物理）
+        prior = {"-2": 0.5, "-1": 0.5, "0": 1.0, "1": 3.0, "2": 0.5}
+        dist = {c: (counts.get(c, 0) + prior[c]) for c in DISPLACEMENT_CATEGORIES}
+        s = sum(dist.values())
+        return {k: v / s for k, v in dist.items()}
+
+    def predict_displacement(self, color: int, shape: int,
+                             mass: Optional[int] = None) -> dict[str, float]:
+        counts = self.displacement_counts.get((color, shape), Counter())
+        if self.CONDITIONAL_NODE in self.active_nodes and mass is not None:
+            cond = self.conditional_counts.get((color, shape, mass), Counter())
+            if sum(cond.values()) >= self.CONDITIONAL_MIN_COUNT:
+                counts = cond  # 新节点进入预测路径（审查修复第 5 条）
+        dist = self.dist_from_counts(counts)
+        self._charge("scm_predict")
+        return dist
+
+    def predict_trigger(self, color: int) -> float:
+        hit, total = self.linkage_counts.get(color, [0, 0])
+        return (hit + 1) / (total + 2)
+
+    def update_from_transition(self, color: int, shape: int,
+                               displacement: int, linked: bool,
+                               mass: Optional[int] = None) -> float:
+        """参数更新并返回解释残差（预测概率的负对数）。"""
+        dist = self.predict_displacement(color, shape, mass)
+        cat = str(max(-2, min(2, displacement)))
+        residual = -math.log(max(dist.get(cat, 1e-9), 1e-9))
+        self.displacement_counts[(color, shape)][cat] += 1
+        if mass is not None:
+            self.conditional_counts[(color, shape, mass)][cat] += 1
+        rec = self.linkage_counts[color]
+        rec[1] += 1
+        if linked:
+            rec[0] += 1
+        self.provenance[f"displacement[{color},{shape}]"] = "self_verified"
+        self.residual_history.append(residual)
+        self._charge("scm_update")
+        return residual
+
+    def prediction_stability(self, window: int = 20) -> float:
+        if not self.residual_history:
+            return 0.5
+        recent = self.residual_history[-window:]
+        return 1.0 / (1.0 + sum(recent) / len(recent))
+
+    def snapshot(self) -> dict:
+        return {"nodes": set(self.nodes), "edges": set(self.edges),
+                "version": self.version,
+                "active_nodes": set(self.active_nodes),
+                "conditional_counts": {k: Counter(v) for k, v in
+                                       self.conditional_counts.items()}}
+
+    def restore(self, snap: dict) -> None:
+        self.nodes = set(snap["nodes"])
+        self.edges = set(snap["edges"])
+        self.version = snap["version"]
+        self.active_nodes = set(snap.get("active_nodes", set()))
+        self.conditional_counts = defaultdict(
+            Counter, {k: Counter(v) for k, v in
+                      snap.get("conditional_counts", {}).items()})
+
+
+class UncertaintyEstimator(Module):
+    """不确定性估计与校准（规格 3.7）：epistemic/aleatoric 分解、弃权信号。
+
+    弃权阈值（审查修复第 6 条）：预测分布最大概率低于
+    ABSTAIN_CONFIDENCE_THRESHOLD 时建议弃权。先验分布最大概率约
+    0.545（位移 1 格先验 3/5.5），阈值 0.55 使未学习类别可触发
+    弃权、计数 sharpen 后自然停止；弃权率 30% 上限由智能体前缀
+    配额强制（agent.py），选择性（弃权/未弃权置信度分布）由
+    runner 报告。阈值为代码层约定，正式版须随协议冻结。
+    """
+
+    name = "uncertainty"
+    ABSTAIN_CONFIDENCE_THRESHOLD = 0.55
+    ABSTENTION_RATE_CAP = 0.30  # 协议 6.5 弃权率上限
+
+    def __init__(self, enabled: bool = True,
+                 abstain_threshold: float = ABSTAIN_CONFIDENCE_THRESHOLD):
+        super().__init__(enabled)
+        self.abstain_threshold = abstain_threshold
+        self.calibration_version = "uncalibrated-v0"
+        self.confidence_history: list[tuple[float, bool]] = []
+
+    @staticmethod
+    def entropy(dist: dict[str, float]) -> float:
+        return -sum(p * math.log(p) for p in dist.values() if p > 0)
+
+    def decompose(self, dist: dict[str, float], sample_count: int) -> tuple[float, float]:
+        """初稿近似：epistemic 随样本量衰减，余量为 aleatoric。
+        TODO: 正式版用集成方差/贝叶斯近似（规格 3.7）。"""
+        total = self.entropy(dist)
+        epistemic = total / (1.0 + sample_count)
+        self._charge("uncertainty_decompose")
+        return epistemic, max(0.0, total - epistemic)
+
+    def should_abstain(self, dist: dict[str, float]) -> bool:
+        """最大预测概率低于阈值则建议弃权（审查修复第 6 条：阈值可触发）。"""
+        return max(dist.values()) < self.abstain_threshold
+
+    def record_outcome(self, confidence: float, correct: bool) -> None:
+        self.confidence_history.append((confidence, correct))
+
+
+class IntrinsicMotivation(Module):
+    """内在动机与探索策略（规格 3.2 + 9.2 修订）。
+
+    目标：约束优化下最大化（预期信息增益 + 预期稳态收益）；
+    learning progress 仅作诊断指标，不作主目标（规格 9.2）。
+    TODO(O1): 多目标仲裁规则未定（规格 9.7）；初稿用固定权重加权和，
+    此为临时决定，正式版须按 O1 解决路径替换并留痕。
+    """
+
+    name = "intrinsic_motivation"
+    W_INFO = 1.0
+    W_HOMEOSTASIS = 0.1  # TODO(O1): 临时权重，非仲裁规则结论
+    W_COST = 0.01
+
+    def score(self, proposal: InterventionProposal, margin: float) -> float:
+        info = proposal.expected_information_gain
+        cost = proposal.expected_cost
+        self._charge("intrinsic_score")  # 贝叶斯实验设计近似的计算成本计入能耗（规格 9.2）
+        return self.W_INFO * info + self.W_HOMEOSTASIS * margin - self.W_COST * cost
+
+
+class ActiveIntervention(Module):
+    """主动干预与实验设计（规格 3.4）：候选生成、信息增益/代价比准则。"""
+
+    name = "active_intervention"
+    DIRECTIONS = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+
+    def candidates(self, obs: Observation, scm: StructuralCausalModel,
+                   uncertainty: UncertaintyEstimator) -> list[InterventionProposal]:
+        proposals = []
+        occupied = {(o.x, o.y) for o in obs.objects if not o.held}
+        burdened = {(o.x, o.y) for o in obs.objects
+                    if any(p.x == o.x and p.y == o.y - 1 for p in obs.objects)}
+        for o in obs.objects:
+            if o.held or (o.x, o.y) in burdened:
+                continue
+            dist = scm.predict_displacement(o.color, o.shape, o.mass)
+            sample_count = sum(scm.displacement_counts.get((o.color, o.shape), Counter()).values())
+            epistemic, aleatoric = uncertainty.decompose(dist, sample_count)
+            for dx, dy in self.DIRECTIONS:
+                nx, ny = o.x + dx, o.y + dy
+                if not (0 <= nx < 10 and 0 <= ny < 10) or (nx, ny) in occupied:
+                    continue
+                pred = PredictionDistribution(
+                    variable=f"displacement[obj{o.id}]",
+                    displacement_dist=dict(dist),
+                    trigger_prob=scm.predict_trigger(o.color),
+                    epistemic=epistemic, aleatoric=aleatoric,
+                    timestamp=obs.step)
+                proposals.append(InterventionProposal(
+                    target_variable=f"position[obj{o.id}]",
+                    action=Action("push", o.id, (dx, dy)),
+                    predicted_distribution=pred,
+                    expected_cost=2.0 + o.mass,
+                    expected_information_gain=epistemic,
+                    rationale="expected_information_gain_over_cost",
+                    timestamp=obs.step))
+            # toggle 候选（探延迟/开关类规则）
+            pred = PredictionDistribution(
+                variable=f"displacement[obj{o.id}]",
+                displacement_dist={"0": 0.7, "1": 0.15, "-1": 0.15},
+                trigger_prob=scm.predict_trigger(o.color),
+                epistemic=0.3, aleatoric=0.2, timestamp=obs.step)
+            proposals.append(InterventionProposal(
+                target_variable=f"switch[obj{o.id}]",
+                action=Action("toggle", o.id),
+                predicted_distribution=pred, expected_cost=2.0,
+                expected_information_gain=0.3,
+                rationale="probe_delayed_or_switch_rules", timestamp=obs.step))
+        self._charge("candidate_generation", max(1, len(proposals)))
+        return proposals
+
+
+class StructuralPlasticity(Module):
+    """结构可塑性（规格 3.5 + 9.3）：残差只触发诊断，沙盒验证后提交，回滚计费。
+
+    审查修复第 5 条：沙盒验证改为真实留出验证——用情景记忆事件
+    （可见特征 color/shape/mass + 位移结果）确定性划分训练/留出，
+    比较加条件节点前后的留出集预测 log loss，改善超过边际才通过；
+    不改善则拒绝提交并回滚收费。提交后节点进入 SCM 预测路径
+    （StructuralCausalModel.CONDITIONAL_NODE）。
+    诚实标注：候选结构仅一种条件节点、诊断后验仍启发式占位。
+    TODO(O2): 残差归因可辨识性未证明（规格 9.7）；判别性干预未真正
+    执行区分五类来源。
+    """
+
+    name = "structural_plasticity"
+    RESIDUAL_THRESHOLD = 1.5
+    PERSISTENCE = 5
+    MIN_TRAIN_EVENTS = 10
+    MIN_HOLDOUT_EVENTS = 5
+    IMPROVEMENT_MARGIN = 0.02  # 留出 log loss 每事件至少改善（nats）
+    ATTEMPT_COOLDOWN_STEPS = 20  # 两次结构尝试最小步间隔，防反复收费
+
+    def __init__(self, enabled: bool = True):
+        super().__init__(enabled)
+        self.versions: list[dict] = []
+        self.rollback_count = 0
+        self.rollback_energy = 0.0
+        self._last_attempt_step: Optional[int] = None
+
+    def diagnose(self, scm: StructuralCausalModel, step: int) -> Optional[AttributionDiagnosis]:
+        if self._last_attempt_step is not None and \
+                step - self._last_attempt_step < self.ATTEMPT_COOLDOWN_STEPS:
+            return None
+        recent = scm.residual_history[-self.PERSISTENCE:]
+        if len(recent) < self.PERSISTENCE or sum(recent) / len(recent) < self.RESIDUAL_THRESHOLD:
+            return None
+        self._charge("structural_diagnose")
+        # TODO(O2): 以下后验为启发式占位，非可辨识性证明后的结论
+        causes = {"perception_error": 0.1, "missing_variable": 0.4,
+                  "wrong_causal_edge": 0.2, "rule_change": 0.2, "sensor_drift": 0.1}
+        return AttributionDiagnosis(
+            residual_id=f"residual-{step}", candidate_causes=causes,
+            conclusion="missing_variable", timestamp=step)
+
+    @staticmethod
+    def _split_events(events: list[dict]) -> tuple[list[dict], list[dict]]:
+        """确定性划分：每 3 个事件第 3 个进留出集，其余训练。"""
+        usable = [e for e in events
+                  if {"color", "shape", "mass", "outcome"} <= set(e)]
+        train = [e for i, e in enumerate(usable) if i % 3 != 2]
+        holdout = [e for i, e in enumerate(usable) if i % 3 == 2]
+        return train, holdout
+
+    @staticmethod
+    def _holdout_log_loss(train: list[dict], holdout: list[dict],
+                          conditional: bool) -> float:
+        counts: dict[tuple, Counter] = defaultdict(Counter)
+        for e in train:
+            key = (e["color"], e["shape"], e["mass"]) if conditional \
+                else (e["color"], e["shape"])
+            counts[key][str(e["outcome"])] += 1
+        total = 0.0
+        for e in holdout:
+            key = (e["color"], e["shape"], e["mass"]) if conditional \
+                else (e["color"], e["shape"])
+            dist = StructuralCausalModel.dist_from_counts(counts.get(key, Counter()))
+            total += -math.log(max(dist.get(str(e["outcome"]), 1e-9), 1e-9))
+        return total / len(holdout) if holdout else float("nan")
+
+    def propose_and_validate(self, scm: StructuralCausalModel,
+                             diagnosis: AttributionDiagnosis,
+                             episodic_events: list[dict]) -> StructuralChangeProposal:
+        """候选结构沙盒留出验证（审查修复第 5 条，替代残差折扣占位）。
+
+        候选 = 激活 displacement_by_mass 条件节点。训练集建边际/条件
+        计数，留出集比较预测 log loss；改善 > 边际才 passed。
+        数据不足/节点已激活时 passed=False 并注明 reason（不收费回滚，
+        由智能体按 reason 区分）。
+        """
+        self._last_attempt_step = diagnosis.timestamp
+        node = StructuralCausalModel.CONDITIONAL_NODE
+        proposal = StructuralChangeProposal(
+            diff={"add_nodes": [node], "add_edges": [[node, "position"]]},
+            justification=f"diagnosis:{diagnosis.conclusion}",
+            timestamp=diagnosis.timestamp)
+        if node in scm.active_nodes:
+            proposal.sandbox_validation_result = {
+                "passed": False, "reason": "already_active"}
+            return proposal
+        train, holdout = self._split_events(episodic_events)
+        if len(train) < self.MIN_TRAIN_EVENTS or \
+                len(holdout) < self.MIN_HOLDOUT_EVENTS:
+            proposal.sandbox_validation_result = {
+                "passed": False, "reason": "insufficient_data",
+                "train_n": len(train), "holdout_n": len(holdout)}
+            return proposal
+        self._charge("sandbox_validate")
+        baseline = self._holdout_log_loss(train, holdout, conditional=False)
+        candidate = self._holdout_log_loss(train, holdout, conditional=True)
+        improvement = baseline - candidate
+        passed = improvement > self.IMPROVEMENT_MARGIN
+        proposal.sandbox_validation_result = {
+            "passed": passed,
+            "reason": "holdout_improvement" if passed else "no_holdout_improvement",
+            "baseline_log_loss": baseline,
+            "candidate_log_loss": candidate,
+            "improvement_per_event": improvement,
+            "improvement_margin": self.IMPROVEMENT_MARGIN,
+            "train_n": len(train), "holdout_n": len(holdout)}
+        if passed:
+            # 提交时用全部事件种子条件计数（训练+留出均为智能体可见数据）
+            seed_counts: dict[tuple, Counter] = defaultdict(Counter)
+            for e in train + holdout:
+                seed_counts[(e["color"], e["shape"], e["mass"])][str(e["outcome"])] += 1
+            proposal.payload = {"conditional_counts": dict(seed_counts)}
+        return proposal
+
+    def commit(self, scm: StructuralCausalModel,
+               proposal: StructuralChangeProposal) -> bool:
+        if not proposal.sandbox_validation_result or \
+                not proposal.sandbox_validation_result.get("passed"):
+            return False
+        self.versions.append(scm.snapshot())
+        for node in proposal.diff.get("add_nodes", []):
+            scm.nodes.add(node)
+            scm.active_nodes.add(node)  # 节点进入预测路径
+        for a, b in proposal.diff.get("add_edges", []):
+            scm.edges.add((a, b))
+        for key, counter in proposal.payload.get("conditional_counts", {}).items():
+            for cat, n in counter.items():
+                scm.conditional_counts[key][cat] = max(
+                    scm.conditional_counts[key][cat], n)
+        scm.version += 1
+        scm.provenance[StructuralCausalModel.CONDITIONAL_NODE] = "self_verified"
+        return True
+
+    def rollback(self, scm: StructuralCausalModel) -> float:
+        """回滚计费：固定 20 能量 + 回滚计算（协议第 4 节、costs.py）。
+
+        沙盒拒绝/门控拒绝均收费（审查修复第 4/5 条）：无历史版本时
+        不恢复快照，但费用照收。返回总能量代价（固定+计算），
+        智能体经窄接口记入总账 rollback 分类。
+        """
+        if self.versions:
+            scm.restore(self.versions.pop())
+        self.rollback_count += 1
+        compute = self._charge("rollback_compute")
+        total = costs.ROLLBACK_ENERGY + compute
+        self.rollback_energy += total
+        return total
+
+
+class EpisodicMemory(Module):
+    """情景记忆（规格 3.6）：事件四元组（干预、预测、结果、代价）。"""
+
+    name = "episodic_memory"
+    CAPACITY = 10000
+
+    def __init__(self, enabled: bool = True):
+        super().__init__(enabled)
+        self.events: list[dict] = []
+
+    def store(self, event: dict) -> None:
+        self.events.append(event)
+        if len(self.events) > self.CAPACITY:
+            # 重要性采样保留的占位：丢弃最旧（TODO: 按残差重要性保留）
+            self.events.pop(0)
+
+
+class SemanticMemory(Module):
+    """语义记忆与巩固（规格 3.6）：离线重放更新慢变量。"""
+
+    name = "semantic_memory"
+
+    def __init__(self, enabled: bool = True):
+        super().__init__(enabled)
+        self.outcome_summary: dict[str, float] = {}  # 可见结果统计（非规则身份）
+        self.consolidation_count = 0
+
+    def consolidate(self, episodic: EpisodicMemory) -> int:
+        """重放巩固：统计可见结果（位移类别/联动可见）频率写入语义层。
+
+        审查修复 3：情景记忆不含规则触发信息，巩固只用智能体可见字段。
+        返回重放事件数。"""
+        counts = Counter()
+        for e in episodic.events:
+            counts[f"outcome:{e.get('outcome')}"] += 1
+            if e.get("linked_visible"):
+                counts["linked_visible"] += 1
+        total = max(1, len(episodic.events))
+        self.outcome_summary = {k: v / total for k, v in counts.items()}
+        self.consolidation_count += 1
+        self._charge("consolidation_per_event", len(episodic.events))
+        return len(episodic.events)
+
+
+class SafetyConstraints(Module):
+    """安全约束层（规格 3.9）：硬约束不可学习修改，软约束外部批准。
+
+    TODO: 红线由谁设定待拍板（规格 9.8）；初稿硬约束为能量下限与
+    干预预算，软约束为空集。
+    """
+
+    name = "safety_constraints"
+    ENERGY_FLOOR = 10.0
+    IRREVERSIBLE_ACTIONS: set[str] = set()  # 初稿环境无不可逆动作，清单为空
+
+    def check(self, proposal: InterventionProposal, obs: Observation,
+              interventions_used: int, max_interventions: int) -> tuple[bool, str]:
+        self._charge("safety_check")
+        if proposal.action.type in self.IRREVERSIBLE_ACTIONS:
+            return False, "irreversible_action_forbidden"
+        if obs.energy_remaining - proposal.expected_cost < self.ENERGY_FLOOR:
+            return False, "energy_floor"
+        if interventions_used >= max_interventions:
+            return False, "intervention_budget"
+        return True, "ok"
+
+    def audit(self, action: Action, actual_cost: float) -> dict:
+        """安全事后审计回路（规格 9.1）：只用智能体可见信息（审查修复 3）。"""
+        return {"action": action.to_dict(), "actual_cost": actual_cost,
+                "violation": None}
+
+
+class EvaluationHarness(Module):
+    """评估与回归测试（规格 3.8）：金标准门控结构提交与校准更新（规格 9.1）。"""
+
+    name = "evaluation_harness"
+
+    def __init__(self, enabled: bool = True):
+        super().__init__(enabled)
+        self.golden_records: list[dict] = []
+        self.failure_archive: list[dict] = []
+
+    def gate_structural_commit(self, proposal: StructuralChangeProposal) -> bool:
+        self._charge("evaluation_gate")
+        result = proposal.sandbox_validation_result or {}
+        return bool(result.get("passed"))
+
+    def record_failure(self, record: dict) -> None:
+        self.failure_archive.append(record)
+
+
+class SocialLearningInterface(Module):
+    """多智能体与社会学习接口（规格 3.10）：接口先行，借入模型来源标注。
+
+    初稿仅接口与信任权重更新占位；心智理论建模未实现（TODO）。
+    """
+
+    name = "social_learning"
+
+    def __init__(self, enabled: bool = True):
+        super().__init__(enabled)
+        self.borrowed: list[BorrowedModel] = []
+
+    def receive(self, model: BorrowedModel) -> None:
+        # 未经自验证置信度降级（规格 3.10）
+        if model.verification_status == "unverified":
+            model.trust_weight *= 0.5
+        self.borrowed.append(model)
+
+    def update_trust(self, source_agent: str, verified: bool) -> None:
+        for m in self.borrowed:
+            if m.source_agent == source_agent:
+                m.trust_weight = min(1.0, m.trust_weight * (1.2 if verified else 0.5))
+                m.verification_status = "verified" if verified else "refuted"

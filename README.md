@@ -1,0 +1,213 @@
+# 《探界》(Tanjie) 人工智能框架 — 代码初稿
+
+依据：技术规格 v2（docs/tech-spec-v2.md）与最小实验协议 v1.1（docs/protocol-v1.1.md，2026-12-23 冻结，SHA-256 f1d3d86997de1e391cfe914e8aca7d98840802968dab3f11e2226e8ea20e80a6）。
+
+> 研究原型，尚未验证。冒烟数值不构成框架主张的证据；正式实验前置条件（协议第 12 节）未关闭前，不应引用任何分数作为结论。
+状态：**冒烟级初稿**。协议第 9 节实现顺序前四步（环境、指标库、基线冒烟、
+探界 C 与消融冒烟）已实现并通过测试；第 5 步封存承诺与正式考试未做。
+学习器为简单可运行占位，接口真实；占位处均标注 TODO 与协议出处。
+纯 Python 标准库（≥3.10），无第三方依赖。
+
+## 架构图
+
+```mermaid
+flowchart TD
+  BODY[身体状态/内感受] -->|能量/完整性/传感器健康| PER[感知编码与状态估计]
+  ENV[环境 GridWorldEnv] -->|观测 o_t| PER
+  PER -->|潜状态 z_t| SCM[结构因果模型 SCM]
+  SCM --> UNC[不确定性估计与校准]
+  HOM[稳态调节器] -.->|硬约束/余量| EXP[内在动机与探索策略]
+  UNC -->|可约不确定性| EXP
+  EXP -->|候选干预| SAFE[安全约束层]
+  SAFE -->|批准动作| ENV
+  ENV -->|结果/实际代价| AUDIT[安全事后审计]
+  AUDIT --> SAFE
+  AUDIT --> EPI[情景记忆]
+  EPI -->|重放巩固| SEM[语义记忆]
+  SEM --> SCM
+  SCM -->|持续残差| DIAG[归因诊断/判别性干预]
+  DIAG --> PLAS[结构可塑性]
+  PLAS -.->|候选结构| EVAL[评估与回归测试]
+  EVAL -.->|提交门控| SCM
+  EVAL -.->|校准参数门控| UNC
+  SOC[社会学习接口] -->|借入模型+来源/信任权重| SCM
+```
+
+学习循环状态机（`agent.py` 中逐步记录 trace）：
+OBSERVE → PREDICT → SELECT_INTERVENTION → ACT/ABSTAIN → ATTRIBUTE → UPDATE
+→ CONSOLIDATE / STRUCTURAL_CHANGE → SANDBOX_VALIDATE → COMMIT/ROLLBACK(计费)
+→ EVALUATE
+
+## 目录结构
+
+```
+tanjie/
+  __init__.py     包入口与版本
+  types.py        接口契约数据结构（规格 10.2）
+  costs.py        计算能耗约定常数表（集中配置、哈希可核，非物理测量）
+  rules.py        规则家族 R1-R7、采样、难度、变天变更（协议第 2 节）
+  env.py          环境：网格/噪声/代价/预算强制/预测登记/审计（协议第 1、4 节）
+  metrics.py      指标库与判定函数（协议第 6、7 节）
+  modules.py      十模块接口与骨架（规格第 3 节）
+  agent.py        智能体组装与学习循环状态机（规格 2.2）
+  systems.py      八系统版本配置 A/B-vis/B-oracle/C/D/E/F/G（协议第 3 节）
+  runner.py       四关实验运行器与留档工件（协议第 5、8 节）
+  sealed.py       封存集/R8 独立保管方接口占位（协议 10.1，不实现内容）
+tests/
+  test_rules.py   七类规则各 ≥5 用例
+  test_env.py     确定性/代价/预算/预测登记
+  test_metrics.py 指标手算样例与统计函数
+  test_systems.py 八系统冒烟与消融开关
+  test_review_fixes.py 审查前三条修复 stated case（配对/变天/泄漏）
+  test_review_fixes2.py 接口收窄 + 第 4-6 条修复 stated case
+run_smoke.py      冒烟实验入口
+artifacts/        冒烟运行留档 JSON（审计/预测登记/种子清单/失败案例）
+```
+
+## 模块职责表
+
+| 模块 | 文件 | 职责 | 初稿实现程度 |
+|---|---|---|---|
+| 稳态调节器 | modules.HomeostaticRegulator | h_t、红线、探索余量 B_t | 真实骨架；设定点先验给定（TODO 来源设计） |
+| 内在动机与探索策略 | modules.IntrinsicMotivation | 预期信息增益+稳态收益约束优化（规格 9.2） | 真实评分；仲裁权重临时（O1） |
+| 结构因果模型 SCM | modules.StructuralCausalModel | 干预预测、残差、来源标注 | 计数型学习器占位；条件节点激活后进预测路径；无因果发现（O3） |
+| 主动干预与实验设计 | modules.ActiveIntervention | 候选生成、信息增益/代价比 | 真实 |
+| 结构可塑性 | modules.StructuralPlasticity | 诊断→沙盒留出验证→提交/回滚计费 | 启发式诊断占位（O2）；沙盒为真实留出比较；候选结构仅一种条件节点 |
+| 情景/语义记忆 | modules.Episodic/SemanticMemory | 事件四元组、重放巩固 | 真实骨架；保留策略占位 |
+| 不确定性与校准 | modules.UncertaintyEstimator | epistemic/aleatoric 分解、弃权 | 近似分解占位；弃权阈值可触发、率上限强制；未做频率校准 |
+| 评估与回归测试 | modules.EvaluationHarness | 结构提交门控、失败留档 | 门控真实；金标准集为空 |
+| 安全约束层 | modules.SafetyConstraints | 硬约束检查、事后审计 | 能量下限/预算真实；红线待定 |
+| 社会学习接口 | modules.SocialLearningInterface | 借入模型、信任权重 | 接口占位；心智理论未实现 |
+
+## 运行
+
+```bash
+cd ~/workspace/tanjie
+python3 -m unittest discover -s tests -v     # 全部测试
+python3 run_smoke.py --episodes 2           # 八系统冒烟（默认 200 步/回合），工件写入 artifacts/
+```
+
+正式规模（四关各 30 回合、5 主种子、B-vis 预训练 10000 样本）参数已在
+代码默认值中（`runner.run_experiment(episodes_per_stage=30, max_steps=200)`、
+`systems.SYSTEMS["B-vis"].pretrain_samples=10000`），冒烟时缩小回合数。
+
+## 审查修复（2026-12-23，WL Muse 实现级审查）
+
+前三条与接口收窄尾巴、第 4-6 条均已修复（见下）。不改协议文本、
+不重新冻结；新增约定常数（计算成本表、TOST 原始界、弃权阈值）
+均为代码层约定，协议修订时须进冻结文本。
+
+1. **配对失效已修**：回合环境种子与迁移置换种子均与系统无关
+   （`derive_seed(master, "env", stage, episode)`），八系统同题——
+   规则集、初始布局、隐藏类别一致（回合结果含评估方
+   `initial_state_hash` 指纹可核）；环境内部分 setup/noise/shift-change
+   三条子流，观测噪声按 (环境种子, 步数) 派生，同一步同噪声，
+   与各系统动作序列解耦。
+2. **变天关默认不变天已修**：`run_episode`/`run_experiment`/`run_smoke.py`
+   默认步数上限改为协议值 200（原 60/冒烟 40，变更时点 80-120 步不可达）；
+   summary 报告 `shift_exposure_rate`、暴露/未暴露回合数、步数上限截断
+   未暴露数，变天关 Brier 与发现时延只算实际暴露回合
+   （`brier_scope=shift_exposed_only`）；提前终止（预算等）回合以
+   `early_terminated_episodes`/`terminated_early`/`termination_reason`
+   单独报告，与步数上限截断区分。
+3. **规则触发信息泄漏已修**：`env.step` 返回智能体可见 `StepFeedback`
+   （代价/错误码/预测登记/预算违规），不含规则触发/身份/截断字段；
+   评估方审计保留在 `env.audit_log`（含 `rule_firings`）。
+   智能体学习、情景/语义记忆、安全审计只用可见观测与结果
+   （联动由可见位置变化推断，语义巩固统计可见结果而非规则触发）；
+   `agent.py`/`modules.py` 不再引用评估方字段，测试以源码检查钉住。
+4. **接口收窄尾巴已修**：智能体 `act` 只接收 `env.AgentInterface`
+   窄接口（登记预测/步进/能量计费/预算读取），不再持有环境对象；
+   接口对象无 `__dict__`、不存环境引用（委托经模块级注册表），
+   规则集/审计/隐藏类别结构上不可达，测试钉住属性链。
+5. **计算计量已修（第 4 条）**：常数集中于 `costs.py` 单一配置
+   （版本 + 哈希可核，运行结果留档含配置哈希），注明约定常数
+   非物理测量、协议修订须整表进冻结文本；量级校准使单步规划
+   计算约 2-4 能量、与 push 动作同量级。计算/回滚（20+计算）/
+   巩固全部经窄接口记入环境总账四分类（动作+计算+回滚+巩固）
+   并参与回合内预算强制，超限与动作超限同等处理。干预配额
+   耗尽后智能体不再规划烧计算；D 空转计费仍可致预算违规
+   （设计内，冒烟 shift 关一例，暴露率仍 1.00）。
+6. **结构可塑性惰性已修（第 5 条）**：沙盒改为真实留出验证——
+   情景事件确定性划分训练/留出，比较加条件节点
+   （`displacement_by_mass`，位移按 color/shape/mass 条件计数）
+   前后留出 log loss，改善超边际才提交，否则拒绝并回滚收费
+   进总账；提交后节点真正进入预测路径，C 可表达质量条件依赖、
+   F 不能（stated case 测试证明）。诚实标注：候选结构仅一种、
+   诊断后验仍启发式、仍是计数型占位学习器。冒烟中 C 仅触发
+   一次结构尝试且沙盒拒绝（回滚 21 能量入账），故 C/F 冒烟
+   Brier 仍相同——机制已通，冒烟场景未学到可提交结构。
+7. **指标偏差已修（第 6 条）**：TOST 界改为冻结预定原始界
+   0.0525（SESOI d=0.35 × 预定参照标准差 0.15，不再数据依赖）；
+   弃权阈值校准为最大概率 <0.55 可触发，弃权率前缀配额 ≤30%
+   强制，runner 报告弃权选择性（弃权/未弃权置信度分布）；
+   非干预步登记反事实探针预测、评估方按真值 R1 评分，观察关
+   主分数为探针 Brier 并标注口径，规则陈述给类型集合 F1
+   评分（参数正确性未评）；预训练能耗按实际动作+计算总账
+   折算，报告步均成本与 95% 区间（冒烟步均约 4.27 能量，
+   旧近似 1/步低估约 4 倍）。
+
+## 与协议条款的对应关系
+
+| 协议条款 | 实现位置 |
+|---|---|
+| 1.1 世界规格/噪声/隐藏状态 | env.GridWorldEnv、env._observe |
+| 1.2 动作与代价表、非法动作扣 1 | env.action_cost、env.step/_execute |
+| 1.4 接口签名与预测登记不可改 | env.reset/step/register_prediction（哈希校验） |
+| 2.1 七类规则、链长上限 3 | rules.py、env._push/_collapse/_chain_propagate |
+| 2.2 冲突优先级 R7>R3>R6>R2>R1 | env._suppressed_types 与结算顺序 |
+| 2.3 难度分级与配比 | rules.sample_rule_set、DIFFICULTY_WEIGHTS |
+| 2.4 可见/封存划分 | rules.is_visible_combo；封存内容不在本代码库 |
+| 2.5 变天变更概率与时点 | rules.apply_rule_change、env 变天调度 |
+| 第 3 节 八系统、差异仅模块开关 | systems.SYSTEMS、agent.SystemConfig |
+| 第 4 节 预算计数器框架层强制 | env.step/charge_energy 预算检查；总账四分类；计算常数 costs.py；回滚计费 modules.StructuralPlasticity.rollback |
+| 第 5 节 四关、携带/重置对照臂 | runner.run_experiment(carry_state) |
+| 第 6 节 六维指标 | metrics.py（探索效率按 10.2 留出集接口） |
+| 第 7 节 + 10.4 判定/证伪/SESOI/TOST | metrics.falsification_verdict、tost_equivalence |
+| 第 8 节 留档工件 | runner.write_artifacts（JSON） |
+| 10.1 R8 封存独立保管 | sealed.py 接口占位，访问抛错 |
+| 10.3 B 预训练能耗折算 | agent.pretrain 按实际总账报告步均成本与区间 |
+| 11.3 无效运行处理 | 预算违规终止留档；预测未登记标记 prediction_missing |
+
+## 已知未实现项（如实清单）
+
+占位实现（接口真实、内部简化）：
+- SCM 为计数型位移/联动学习器，无因果发现、无潜状态层（规格 D1 混合表征未实现）。
+- 结构可塑性诊断后验为启发式占位；候选结构仅一种条件节点（displacement_by_mass），沙盒为真实留出验证。
+- 不确定性分解为样本量衰减近似，未做频率校准（calibration_version=uncalibrated-v0）；弃权阈值 0.55 为代码层约定。
+- 社会学习仅接口与信任权重更新；心智理论、共同注意未实现。
+- B-oracle 为占位（只观察），不访问封存集；须由独立保管方提供。
+- 评估金标准场景集为空；门控仅依据沙盒结果。
+- 稳态设定点先验给定；完整性/传感器健康恒为 1。
+- toggle 延迟效应的结构化预测只记即时位移，延迟分布未评分。
+- 观察关规则陈述已给类型集合 F1 评分，参数正确性未评；观察期智能体不从探针结果学习，陈述多为空（F1=0，如实暴露）。
+- BF01 未实现（metrics.bayes_factor_01 返回 None），证伪判定仅依据 TOST 与 ECE。
+- 分层统计模型未实现，Wilcoxon/TOST 为正态近似冒烟级。
+- 功效模拟重估（协议 11.2）未做。
+- 冻结哈希承诺发布（协议 11.1）未做；sealed.py 仅提供格式工具。
+- 计算成本表、TOST 原始界、弃权阈值为代码层约定常数，未进协议
+  冻结文本（协议未修订）；正式实验前须冻结。
+
+开放问题在代码中的位置（规格 9.7）：
+- O1 多目标仲裁：modules.IntrinsicMotivation 固定权重处 TODO。
+- O2 残差归因可辨识性：modules.StructuralPlasticity.diagnose 处 TODO。
+- O3 干预一致性：modules.StructuralCausalModel 类注释 TODO。
+
+协议内部冲突（实现中发现，待协议作者裁决）：
+1. 2.2「3 条类型不重复」与 2.3「简单仅 R1/R2」不可同时满足；
+   初稿简单难度允许 R1/R2 重复、谓词不同（rules.sample_rule_set 注释）。
+2. 1.2「推被压物体非法」与 2.1 R3「支撑物被 push/lift 离开触发倒塌」矛盾；
+   初稿按 R3 优先，允许移走支撑物（env._execute/_push 注释）。
+3. 变天时点「回合步数 40%-60%」的基准未写明；初稿以 200 步上限为基准
+   （80-120 步）。对方裁决建议（80-120 步可执行、预规定提前终止、
+   报告暴露率、变天指标只算暴露回合）已在代码层采纳（见审查修复 2），
+   但协议文本未修订、未重新冻结，仍待协议作者确认。
+
+对方三处冲突裁决建议采纳状态（如实）：冲突 1（简单难度 R1/R2 重复
+写进协议修订重新冻结、跨难度报告规则类型多样性协变量）未采纳——
+代码行为未变、协变量未报告；冲突 2（1.2 改写区分被压者不可推/
+支撑者可移、链式支撑测试）未采纳——代码仍按 R3 优先允许移走支撑物，
+协议文本未改写；冲突 3 代码层采纳如上，协议层未冻结。
+
+纪律声明：本代码不实现 R8 内容、不访问任何封存集；冒烟数值不构成
+框架成立/不成立的证据（协议 11.4：第三方复现前只称内部验证）。
