@@ -205,25 +205,101 @@ class UncertaintyEstimator(Module):
         self.confidence_history.append((confidence, correct))
 
 
+class CoverageTracker(Module):
+    """状态-动作覆盖计数（增量 7，覆盖驱动探索）。
+
+    灵感来源 ntps-proto M5「覆盖是杠杆」（见 docs/inspiration-ntps.md）：
+    在其设定下，主动扩大已探索状态空间覆盖比随机/纯分歧信号更能
+    杠杆化规律发现。本框架对应物：对每个候选干预计算其
+    状态-动作键（可见特征 color/shape/mass + 动作类型 + 方向）
+    的历史执行计数，新颖度 novelty = 1/sqrt(1+count) ∈ (0,1]，
+    未覆盖为 1、重复执行单调衰减；新颖度与预期信息增益并列进入
+    内在动机评分（IntrinsicMotivation.W_COVERAGE，默认小权重）。
+
+    纪律：覆盖键只用智能体可见特征，不含隐藏类别/规则身份；
+    计数跨回合跨关携带（与情景记忆同为学习状态，begin_episode
+    不重置）；新颖度查表为 O(1)，计算成本并入既有
+    candidate_generation/intrinsic_score 约定常数，不新增成本项
+    （不改计算常数表哈希）。覆盖奖励是探索启发式，不是规律证据，
+    不进任何判定口径。
+    """
+
+    name = "coverage_tracker"
+
+    def __init__(self, enabled: bool = True):
+        super().__init__(enabled)
+        self.counts: Counter = Counter()
+        self.total_records = 0
+
+    @staticmethod
+    def coverage_key(color: int, shape: int, mass: int,
+                     action: Action) -> tuple:
+        """状态-动作覆盖键：可见特征 + 动作类型 + 方向（toggle 无方向）。"""
+        return (color, shape, mass, action.type, action.direction)
+
+    def count(self, key: tuple) -> int:
+        return self.counts.get(key, 0)
+
+    def novelty(self, key: tuple) -> float:
+        """新颖度 1/sqrt(1+count)：未覆盖 1.0，重复执行严格单调递减。"""
+        return 1.0 / math.sqrt(1.0 + self.count(key))
+
+    def record(self, key: tuple) -> int:
+        """登记一次实际执行的干预，返回登记后该键计数。"""
+        self.counts[key] += 1
+        self.total_records += 1
+        return self.counts[key]
+
+    @property
+    def distinct_covered(self) -> int:
+        """已覆盖的不同状态-动作键数（只增不减，覆盖单调性）。"""
+        return len(self.counts)
+
+    def summary(self) -> dict:
+        return {"distinct_covered": self.distinct_covered,
+                "total_records": self.total_records}
+
+
 class IntrinsicMotivation(Module):
     """内在动机与探索策略（规格 3.2 + 9.2 修订）。
 
     目标：约束优化下最大化（预期信息增益 + 预期稳态收益）；
     learning progress 仅作诊断指标，不作主目标（规格 9.2）。
+    增量 7 起并列覆盖新颖度项（ntps-proto M5，见 CoverageTracker）：
+    评分 = W_INFO*信息增益 + W_COVERAGE*覆盖新颖度
+           + W_HOMEOSTASIS*余量 - W_COST*代价，
+    W_COVERAGE 默认小权重 0.1（新颖度 ≤1，量级小于典型信息增益，
+    只作同信息增益候选间的覆盖导向，不压过信息增益主项）；
+    权重构造可配，消融以 coverage_weight=0 或
+    SystemConfig.coverage_exploration=False 关闭（agent.py）。
     TODO(O1): 多目标仲裁规则未定（规格 9.7）；初稿用固定权重加权和，
     此为临时决定，正式版须按 O1 解决路径替换并留痕。
     """
 
     name = "intrinsic_motivation"
     W_INFO = 1.0
+    W_COVERAGE = 0.1  # 覆盖新颖度默认小权重（增量 7，代码层约定）
     W_HOMEOSTASIS = 0.1  # TODO(O1): 临时权重，非仲裁规则结论
     W_COST = 0.01
 
+    def __init__(self, enabled: bool = True,
+                 w_info: float = W_INFO,
+                 w_coverage: float = W_COVERAGE,
+                 w_homeostasis: float = W_HOMEOSTASIS,
+                 w_cost: float = W_COST):
+        super().__init__(enabled)
+        self.w_info = w_info
+        self.w_coverage = w_coverage
+        self.w_homeostasis = w_homeostasis
+        self.w_cost = w_cost
+
     def score(self, proposal: InterventionProposal, margin: float) -> float:
         info = proposal.expected_information_gain
+        novelty = proposal.expected_coverage_novelty
         cost = proposal.expected_cost
         self._charge("intrinsic_score")  # 贝叶斯实验设计近似的计算成本计入能耗（规格 9.2）
-        return self.W_INFO * info + self.W_HOMEOSTASIS * margin - self.W_COST * cost
+        return (self.w_info * info + self.w_coverage * novelty
+                + self.w_homeostasis * margin - self.w_cost * cost)
 
 
 class ActiveIntervention(Module):
@@ -233,7 +309,12 @@ class ActiveIntervention(Module):
     DIRECTIONS = [(1, 0), (-1, 0), (0, 1), (0, -1)]
 
     def candidates(self, obs: Observation, scm: StructuralCausalModel,
-                   uncertainty: UncertaintyEstimator) -> list[InterventionProposal]:
+                   uncertainty: UncertaintyEstimator,
+                   coverage: Optional[CoverageTracker] = None
+                   ) -> list[InterventionProposal]:
+        """生成候选干预。coverage 非 None 时为每候选填状态-动作
+        覆盖键与新颖度（增量 7）；None（消融关闭/G 基线路径）时
+        新颖度恒 0，评分退化为纯信息增益口径。"""
         proposals = []
         occupied = {(o.x, o.y) for o in obs.objects if not o.held}
         burdened = {(o.x, o.y) for o in obs.objects
@@ -254,12 +335,19 @@ class ActiveIntervention(Module):
                     trigger_prob=scm.predict_trigger(o.color),
                     epistemic=epistemic, aleatoric=aleatoric,
                     timestamp=obs.step)
+                push_action = Action("push", o.id, (dx, dy))
+                cov_key = CoverageTracker.coverage_key(
+                    o.color, o.shape, o.mass, push_action) \
+                    if coverage is not None else None
                 proposals.append(InterventionProposal(
                     target_variable=f"position[obj{o.id}]",
-                    action=Action("push", o.id, (dx, dy)),
+                    action=push_action,
                     predicted_distribution=pred,
                     expected_cost=2.0 + o.mass,
                     expected_information_gain=epistemic,
+                    coverage_key=cov_key,
+                    expected_coverage_novelty=coverage.novelty(cov_key)
+                    if coverage is not None else 0.0,
                     rationale="expected_information_gain_over_cost",
                     timestamp=obs.step))
             # toggle 候选（探延迟/开关类规则）
@@ -268,11 +356,18 @@ class ActiveIntervention(Module):
                 displacement_dist={"0": 0.7, "1": 0.15, "-1": 0.15},
                 trigger_prob=scm.predict_trigger(o.color),
                 epistemic=0.3, aleatoric=0.2, timestamp=obs.step)
+            toggle_action = Action("toggle", o.id)
+            cov_key = CoverageTracker.coverage_key(
+                o.color, o.shape, o.mass, toggle_action) \
+                if coverage is not None else None
             proposals.append(InterventionProposal(
                 target_variable=f"switch[obj{o.id}]",
-                action=Action("toggle", o.id),
+                action=toggle_action,
                 predicted_distribution=pred, expected_cost=2.0,
                 expected_information_gain=0.3,
+                coverage_key=cov_key,
+                expected_coverage_novelty=coverage.novelty(cov_key)
+                if coverage is not None else 0.0,
                 rationale="probe_delayed_or_switch_rules", timestamp=obs.step))
         self._charge("candidate_generation", max(1, len(proposals)))
         return proposals
@@ -289,7 +384,25 @@ class StructuralPlasticity(Module):
     诚实标注：候选结构仅一种条件节点、诊断后验仍启发式占位。
     TODO(O2): 残差归因可辨识性未证明（规格 9.7）；判别性干预未真正
     执行区分五类来源。
+
+    嵌套零模型（增量 7，ntps-proto M6b/M6c，见
+    docs/inspiration-ntps.md）：正式归因应先构造嵌套的更简单
+    零模型（如去掉候选潜变量/条件节点的边际模型），只有完整
+    模型相对零模型的留出改善超过校准阈值才采信归因；模型失配
+    时未校准阈值的误报率可极高（M6c 在其设定下 50%-100%），
+    故 diagnose 恒带 mismatch_warning、nested_null_check 恒为
+    not_implemented_heuristic_only。沙盒验证的边际计数基线即
+    当前唯一的嵌套零模型对应物（条件节点模型的嵌套子模型），
+    结果中以 nested_null_* 字段明示；改善边际
+    IMPROVEMENT_MARGIN 为代码层约定、未经失配校准，警告随
+    结果留档。以上只加注释与警告字段，不改变提交/判定口径。
     """
+
+    MISMATCH_WARNING = (
+        "诊断后验为启发式占位，嵌套零模型检验未实现、阈值未经失配"
+        "校准；模型失配下归因误报风险高（ntps-proto M6c 其设定下"
+        "误报 50%-100%，数值不可直接迁移），conclusion 不得作"
+        "判定依据，结构提交仍只认沙盒留出验证。")
 
     name = "structural_plasticity"
     RESIDUAL_THRESHOLD = 1.5
@@ -314,12 +427,17 @@ class StructuralPlasticity(Module):
         if len(recent) < self.PERSISTENCE or sum(recent) / len(recent) < self.RESIDUAL_THRESHOLD:
             return None
         self._charge("structural_diagnose")
-        # TODO(O2): 以下后验为启发式占位，非可辨识性证明后的结论
+        # TODO(O2): 以下后验为启发式占位，非可辨识性证明后的结论；
+        # 嵌套零模型检验（M6b）未实现，恒带失配警告（M6c），
+        # 警告只留档呈现，不改变沙盒/判定口径。
         causes = {"perception_error": 0.1, "missing_variable": 0.4,
                   "wrong_causal_edge": 0.2, "rule_change": 0.2, "sensor_drift": 0.1}
         return AttributionDiagnosis(
             residual_id=f"residual-{step}", candidate_causes=causes,
-            conclusion="missing_variable", timestamp=step)
+            conclusion="missing_variable",
+            nested_null_check="not_implemented_heuristic_only",
+            mismatch_warning=self.MISMATCH_WARNING,
+            timestamp=step)
 
     @staticmethod
     def _split_events(events: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -385,6 +503,15 @@ class StructuralPlasticity(Module):
             "candidate_log_loss": candidate,
             "improvement_per_event": improvement,
             "improvement_margin": self.IMPROVEMENT_MARGIN,
+            # 嵌套零模型对应物（增量 7，M6b）：边际计数基线是条件
+            # 节点模型的嵌套子模型；边际未经失配校准（M6c），
+            # 警告随结果留档，不改变 passed 口径。
+            "nested_null_model": "marginal_count_baseline",
+            "nested_null_log_loss": baseline,
+            "mismatch_warning": (
+                "改善边际为代码层约定、未经模型失配校准；失配下"
+                "相对嵌套零模型的表观改善可能误报（ntps-proto M6c），"
+                "正式判定前须校准阈值。"),
             "train_n": len(train), "holdout_n": len(holdout)}
         if passed:
             # 提交时用全部事件种子条件计数（训练+留出均为智能体可见数据）

@@ -1,4 +1,4 @@
-# Creek 人工智能框架 — 代码初稿
+# Creek（探界）`creek-ai` 人工智能框架 — 代码初稿
 
 > *Every civilization begins by a creek.*
 > 每个新文明都从水边开始。
@@ -77,6 +77,9 @@ tests/
   test_review_fixes.py 审查前三条修复 stated case（配对/变天/泄漏）
   test_review_fixes2.py 接口收窄 + 第 4-6 条修复 stated case
   test_creek_ai_alias.py creek_ai 别名包与 tanjie 等价
+  test_coverage_exploration.py 覆盖驱动探索与诊断失配警告 stated case
+docs/
+  inspiration-ntps.md ntps-proto 灵感映射表（结论→模块→已用/待用/不用）
 run_smoke.py      冒烟实验入口
 decision.py       判定脚本独立入口（协议第 7 节六维判定/证伪/消融/冻结清单）
 freeze-manifest.json 冻结物哈希清单（decision.py --write-manifest 生成）
@@ -88,7 +91,7 @@ artifacts/        冒烟运行留档 JSON（审计/预测登记/种子清单/失
 | 模块 | 文件 | 职责 | 初稿实现程度 |
 |---|---|---|---|
 | 稳态调节器 | modules.HomeostaticRegulator | h_t、红线、探索余量 B_t | 真实骨架；设定点先验给定（TODO 来源设计） |
-| 内在动机与探索策略 | modules.IntrinsicMotivation | 预期信息增益+稳态收益约束优化（规格 9.2） | 真实评分；仲裁权重临时（O1） |
+| 内在动机与探索策略 | modules.IntrinsicMotivation + CoverageTracker | 预期信息增益+覆盖新颖度+稳态收益约束优化（规格 9.2） | 真实评分；覆盖项增量 7（ntps-proto M5，默认小权重 0.1、可消融）；仲裁权重临时（O1） |
 | 结构因果模型 SCM | modules.StructuralCausalModel | 干预预测、残差、来源标注 | 计数型学习器占位；条件节点激活后进预测路径；无因果发现（O3） |
 | 主动干预与实验设计 | modules.ActiveIntervention | 候选生成、信息增益/代价比 | 真实 |
 | 结构可塑性 | modules.StructuralPlasticity | 诊断→沙盒留出验证→提交/回滚计费 | 启发式诊断占位（O2）；沙盒为真实留出比较；候选结构仅一种条件节点 |
@@ -282,6 +285,20 @@ python3 decision.py --verify-manifest       # 核验冻结哈希清单
 3. 变天时点第 80-120 步（200 步上限的 40%-60%），提前终止单独
    报告、报告暴露率、变天指标只算实际暴露回合（协议 2.5），
    代码已采纳（见审查修复 2）。
+
+灵感来源（增量 7，2026-12-23）：ntps-proto（HEAD b03e3e7，README
+自述结论含负结论、未独立复现）映射表见 docs/inspiration-ntps.md。
+已用：M5 覆盖是杠杆→状态-动作覆盖计数与新颖度
+1/sqrt(1+count) 和信息增益并列评分（权重可配、默认 0.1 小权重、
+SystemConfig.coverage_exploration 消融开关，只登记实际执行干预，
+G/E 基线不读覆盖项）；M6b 嵌套零模型→沙盒边际基线明示为
+nested_null、诊断恒带 nested_null_check 与 mismatch_warning
+进留档（M6c 失配误报教训，数值不可迁移）；M3 几何路线不用、
+强基线纪律已用。待用：集成分歧信号、隐藏源剖面推断、诊断层
+嵌套零模型检验、阈值失配校准、成对相互作用项——均未实现。
+覆盖与警告只改探索启发式与留档呈现，不改变任何判定口径；
+覆盖权重为代码层约定，正式实验前须冻结或降级，并对 G/E
+消融证明增量，不预设有效。
 
 纪律声明：本代码不实现 R8 内容、不访问任何封存集；冒烟数值不构成
 框架成立/不成立的证据（协议 11.4：第三方复现前只称内部验证）。

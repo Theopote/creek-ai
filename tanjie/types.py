@@ -106,18 +106,42 @@ class InterventionProposal:
     reversibility: str = "reversible"  # reversible / irreversible
     rationale: str = ""
     expected_information_gain: float = 0.0
+    # 覆盖驱动探索（增量 7，灵感来源 ntps-proto M5「覆盖是杠杆」，
+    # 见 docs/inspiration-ntps.md）：状态-动作覆盖键与新颖度
+    # novelty = 1/sqrt(1+count) ∈ (0,1]，未覆盖为 1。与信息增益
+    # 并列进入内在动机评分，权重可配、默认小权重；消融关闭时为 0。
+    coverage_key: Optional[tuple] = None
+    expected_coverage_novelty: float = 0.0
     timestamp: int = 0
     source: str = "exploration_policy"
 
 
 @dataclass
 class AttributionDiagnosis:
-    """残差归因诊断（规格 9.3：残差只触发诊断，不直接触发结构变更）。"""
+    """残差归因诊断（规格 9.3：残差只触发诊断，不直接触发结构变更）。
+
+    嵌套零模型与失配警告（增量 7，灵感来源 ntps-proto M6b/M6c，
+    见 docs/inspiration-ntps.md）：归因结论在采信前应先与嵌套的
+    更简单零模型比较（如「无潜变量缺失、仅边际计数」的嵌套模型），
+    只有完整模型相对零模型的改善超过校准阈值才归因——ntps-proto
+    M6b 用嵌套零模型防误报，M6c 显示模型失配下误报率可达
+    50%-100%（其自身设定下的数值，不可直接迁移到本框架），
+    故阈值必须校准、未校准的归因必须带失配警告。
+    本框架当前诊断后验仍为启发式占位、嵌套零模型检验未实现，
+    故 nested_null_check 恒为 not_implemented_heuristic_only 且
+    mismatch_warning 必填；两字段只作留档与呈现，不改变任何
+    判定口径（沙盒留出验证与协议第 7 节判定不受影响）。
+    """
 
     residual_id: str
     candidate_causes: dict[str, float]  # 五类来源后验：感知错误/潜变量缺失/因果边错误/规则变更/传感器漂移
     discriminative_intervention: Optional[Action] = None
     conclusion: str = "undecided"
+    # 嵌套零模型检验状态：not_implemented_heuristic_only（当前）/
+    # passed / failed（正式实现后）；未通过前 conclusion 不得作判定依据
+    nested_null_check: str = "not_implemented_heuristic_only"
+    # 失配警告：模型失配下归因误报风险的明示文本，无警告时为 None
+    mismatch_warning: Optional[str] = None
     timestamp: int = 0
     source: str = "structural_plasticity"
 

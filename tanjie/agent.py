@@ -37,6 +37,11 @@ class SystemConfig:
     homeostasis: bool = True
     random_intervention: bool = False
     greedy_info_gain: bool = False  # G 基线：信息增益贪心
+    # 覆盖驱动探索（增量 7，ntps-proto M5）：状态-动作覆盖新颖度
+    # 与信息增益并列评分；False 为消融关闭（新颖度恒 0、权重 0）。
+    # G 贪心/E 随机路径不读覆盖项，基线口径不变。
+    coverage_exploration: bool = True
+    coverage_weight: float = 0.1  # 默认小权重，代码层约定
     pretrain_samples: int = 0       # B-vis：10000（协议第 3 节），冒烟可调小
     frozen_topology: bool = False
     placeholder: bool = False       # B-oracle 仅参照占位
@@ -50,7 +55,12 @@ class TanjieAgent:
         self.config = config
         self.rng = random.Random(seed)
         self.homeostasis = M.HomeostaticRegulator(enabled=config.homeostasis)
-        self.intrinsic = M.IntrinsicMotivation(enabled=config.intrinsic_motivation)
+        self.intrinsic = M.IntrinsicMotivation(
+            enabled=config.intrinsic_motivation,
+            w_coverage=config.coverage_weight
+            if config.coverage_exploration else 0.0)
+        self.coverage = M.CoverageTracker(
+            enabled=config.coverage_exploration)
         self.scm = M.StructuralCausalModel()
         self.intervention = M.ActiveIntervention()
         self.plasticity = M.StructuralPlasticity(
@@ -74,7 +84,8 @@ class TanjieAgent:
 
     # ---------- 计算能耗会计（审查修复第 4 条） ----------
     def _modules(self) -> list:
-        return [self.homeostasis, self.intrinsic, self.scm, self.intervention,
+        return [self.homeostasis, self.intrinsic, self.coverage, self.scm,
+                self.intervention,
                 self.plasticity, self.episodic, self.semantic,
                 self.uncertainty, self.evaluation, self.safety, self.social]
 
@@ -233,7 +244,9 @@ class TanjieAgent:
         if not can_intervene:
             # A/D/B-oracle 占位/观察关：仅 observe/wait；D 内在动机空转计费
             if self.config.name == "D" and self.intrinsic.enabled:
-                cands = self.intervention.candidates(obs, self.scm, self.uncertainty)
+                cands = self.intervention.candidates(
+                    obs, self.scm, self.uncertainty,
+                    coverage=self.coverage if self.coverage.enabled else None)
                 for c in cands:
                     self.intrinsic.score(c, homeo["margin"])  # 空转并计费（协议第 3 节）
             # 反事实探针预测（审查修复第 6 条）：登记结构化预测，
@@ -277,7 +290,9 @@ class TanjieAgent:
                            "step_feedback": feedback.to_dict(),
                            "abstain_reason": "intervention_budget_exhausted"})
             return finish(new_obs, trace + ["ABSTAIN", "EVALUATE"])
-        candidates = self.intervention.candidates(obs, self.scm, self.uncertainty)
+        candidates = self.intervention.candidates(
+            obs, self.scm, self.uncertainty,
+            coverage=self.coverage if self.coverage.enabled else None)
         trace.append("SELECT_INTERVENTION")
         if not candidates:
             planning_compute = self.total_compute_energy() - step_mark
@@ -341,6 +356,16 @@ class TanjieAgent:
                            "done": True, "step_feedback": feedback.to_dict(),
                            "prediction_id": prediction_id})
             return finish(new_obs, trace + ["EVALUATE"])
+        # 覆盖登记（增量 7）：只登记实际执行的干预（弃权/预算违规
+        # 不登记）；新颖度为执行前值，登记后同键新颖度单调衰减。
+        if self.coverage.enabled and proposal.coverage_key is not None:
+            record["coverage"] = {
+                "key": list(proposal.coverage_key[:4])
+                + [list(proposal.coverage_key[4])
+                   if proposal.coverage_key[4] is not None else None],
+                "novelty_before": proposal.expected_coverage_novelty,
+                "count_after": self.coverage.record(proposal.coverage_key),
+                **self.coverage.summary()}
         trace.append("ATTRIBUTE")
         post_mark = self.total_compute_energy()
         learned = self._learn_from(before, new_obs, proposal.action)
@@ -380,19 +405,29 @@ class TanjieAgent:
                     self.scm, diagnosis, self.episodic.events)
                 trace.append("SANDBOX_VALIDATE")
                 sandbox = prop.sandbox_validation_result or {}
+                # 诊断警告进留档（增量 7，M6b/M6c）：嵌套零模型
+                # 状态与失配警告随结构记录呈现，不改变提交口径。
+                diagnosis_record = {
+                    "conclusion": diagnosis.conclusion,
+                    "candidate_causes": diagnosis.candidate_causes,
+                    "nested_null_check": diagnosis.nested_null_check,
+                    "mismatch_warning": diagnosis.mismatch_warning}
                 if self.evaluation.gate_structural_commit(prop) and \
                         self.plasticity.commit(self.scm, prop):
                     trace.append("COMMIT")
                     structural = {"committed": True, "diff": prop.diff,
+                                  "diagnosis": diagnosis_record,
                                   "sandbox_validation": sandbox}
                 elif sandbox.get("reason") in ("insufficient_data", "already_active"):
                     structural = {"committed": False, "reason": sandbox.get("reason"),
+                                  "diagnosis": diagnosis_record,
                                   "sandbox_validation": sandbox}
                 else:
                     trace.append("ROLLBACK")
                     rollback_charge = self.plasticity.rollback(self.scm)
                     structural = {"committed": False,
                                   "reason": sandbox.get("reason"),
+                                  "diagnosis": diagnosis_record,
                                   "sandbox_validation": sandbox,
                                   "rollback_energy": rollback_charge}
         # 步后计算（学习/诊断/沙盒/门控）记入总账 compute 并强制
