@@ -1,16 +1,20 @@
 """增量 7 stated case：覆盖驱动探索（ntps-proto M5）与
 诊断嵌套零模型/失配警告（M6b/M6c）。见 docs/inspiration-ntps.md。
 """
+import dataclasses
+import json
 import math
+import pathlib
 import unittest
 
 from tanjie.agent import SystemConfig, TanjieAgent
-from tanjie.env import GridWorldEnv, make_agent_interface
+from tanjie.env import AgentInterface, GridWorldEnv, make_agent_interface
 from tanjie.modules import (ActiveIntervention, CoverageTracker,
                             IntrinsicMotivation, StructuralCausalModel,
                             StructuralPlasticity, UncertaintyEstimator)
 from tanjie.types import (Action, AttributionDiagnosis, InterventionProposal,
-                          Observation, ObjectView, PredictionDistribution)
+                          Observation, ObjectView, PredictionDistribution,
+                          StepFeedback)
 
 
 def _proposal(novelty, info=0.3, cost=3.0):
@@ -173,6 +177,45 @@ class TestDiagnosisMismatchWarning(unittest.TestCase):
         self.assertEqual(result["nested_null_log_loss"],
                          result["baseline_log_loss"])
         self.assertIn("失配", result["mismatch_warning"])
+
+
+class TestDiagnosisFieldsNotAgentVisible(unittest.TestCase):
+    """增量 8 防泄漏：诊断 mismatch_warning/nested_null_* 是智能体
+    内部模块输出与评估方留档字段，不得出现在环境给智能体的
+    Observation/StepFeedback/窄接口中（否则成环境真值泄漏通道）。"""
+
+    FIELDS = ("mismatch_warning", "nested_null_check",
+              "nested_null_model", "nested_null_log_loss")
+
+    def test_observation_and_feedback_have_no_diagnosis_fields(self):
+        for cls in (Observation, StepFeedback, ObjectView):
+            names = {f.name for f in dataclasses.fields(cls)}
+            for field in self.FIELDS:
+                self.assertNotIn(field, names, f"{cls.__name__}.{field}")
+
+    def test_env_outputs_and_interface_carry_no_diagnosis_fields(self):
+        env = GridWorldEnv()
+        obs = env.reset(seed=3, rule_set_id="diag-leak")
+        interface = make_agent_interface(env)
+        for field in self.FIELDS:
+            self.assertFalse(hasattr(interface, field), field)
+        self.assertEqual(
+            {n for n in dir(AgentInterface) if not n.startswith("_")},
+            {"register_prediction", "step", "charge_energy",
+             "interventions_used", "energy_remaining", "step_count", "done"})
+        new_obs, _cost, _done, feedback = interface.step(Action("observe"))
+        dumped = json.dumps({"obs": obs.to_dict(),
+                             "new_obs": new_obs.to_dict(),
+                             "feedback": feedback.to_dict()},
+                            ensure_ascii=False)
+        for field in self.FIELDS:
+            self.assertNotIn(field, dumped)
+
+    def test_env_source_does_not_produce_diagnosis_fields(self):
+        source = (pathlib.Path(__file__).resolve().parent.parent
+                  / "tanjie" / "env.py").read_text(encoding="utf-8")
+        for field in self.FIELDS:
+            self.assertNotIn(field, source, field)
 
 
 if __name__ == "__main__":
