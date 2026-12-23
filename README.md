@@ -164,6 +164,8 @@ python3 run_smoke.py --episodes 2           # 八系统冒烟（默认 200 步/�
 | 第 5 节 四关、携带/重置对照臂 | runner.run_experiment(carry_state) |
 | 第 6 节 六维指标 | metrics.py（探索效率按 10.2 留出集接口） |
 | 第 7 节 + 10.4 判定/证伪/SESOI/TOST | metrics.falsification_verdict、tost_equivalence |
+| 第 6 节分层聚合 / 11.2 分层模型与功效 | stats.hierarchical_paired_analysis（种子随机效应）、stats.power_table / recommend_scale |
+| 2.3 协变量进分析 | stats.stratified_paired_analysis（distinct 分层 + 逆方差合并） |
 | 第 8 节 留档工件 | runner.write_artifacts（JSON） |
 | 10.1 R8 封存独立保管 | sealed.py 接口占位，访问抛错 |
 | 10.3 B 预训练能耗折算 | agent.pretrain 按实际总账报告步均成本与区间 |
@@ -182,8 +184,21 @@ python3 run_smoke.py --episodes 2           # 八系统冒烟（默认 200 步/�
 - toggle 延迟效应的结构化预测只记即时位移，延迟分布未评分。
 - 观察关规则陈述已给类型集合 F1 评分，参数正确性未评；观察期智能体不从探针结果学习，陈述多为空（F1=0，如实暴露）。
 - BF01 未实现（metrics.bayes_factor_01 返回 None），证伪判定仅依据 TOST 与 ECE。
-- 分层统计模型未实现，Wilcoxon/TOST 为正态近似冒烟级。
-- 功效模拟重估（协议 11.2）未做。
+- 分层统计模型已实现（stats.py，协议第 12 节前置第 2 项关闭）：
+  配对差异 = mu + 种子随机效应 + 回合残差，方差成分矩估计（非 REML）、
+  modified Hartung-Knapp 标准误、t 检验（df=S-1）、两阶段层级
+  bootstrap 区间。局限：正态假设、S 小时方差成分与 bootstrap 区间
+  粗糙、ICC 为估计非测量；Wilcoxon/TOST 仍为正态近似冒烟级，
+  正式判定以分层模型为准。
+- 功效模拟已实现（stats.power_table / recommend_scale，协议 11.2、
+  第 12 节前置第 3 项关闭）：默认假设 ICC=0.10、回合 AR(1) rho=0.2
+  （假设值非实测，正式使用须附敏感性）、单终点未校正 alpha=0.05
+  （Holm 后功效更低）。reps=2000 摘要：现行规模 5 种子×30 回合
+  对 d=0.35 功效约 0.38、d=0.5 约 0.61；d=0.35 达 0.8 的最小
+  总回合配置为 20 种子×10 回合（功效约 0.88），每种子 >=30 回合
+  的协议形态需 12 种子×30 回合（约 0.84）。种子间方差靠加回合
+  消不掉（tau^2/S 下限），敏感性：ICC=0.2 或 rho=0.5 时最小配置
+  升至 25 种子×10 回合。正式规模仍须按协议边界确认后定。
 - 协议 v1.1 哈希已冻结（f1d3d869…）；封存集组合哈希待独立保管方，sealed.py 仅提供格式工具。
 - 计算成本表、TOST 原始界、弃权阈值已整表写入协议 v1.1 并冻结
   （2026-12-23，docs/protocol-v1.1.md）；常数性质为约定而非物理测量，
@@ -201,7 +216,11 @@ python3 run_smoke.py --episodes 2           # 八系统冒烟（默认 200 步/�
    熵/有效类型数 2^H/diversity_index，定义见 rules.rule_type_diversity），
    runner summary 按阶段与难度聚合、顶层 rule_type_diversity_covariate
    总表（跨关按难度 + 阶段×难度矩阵）；评估方字段，智能体不可见。
-   此项已从协议第 12 节前置欠账移除。
+   此项已从协议第 12 节前置欠账移除。协变量已真进分析：
+   stats.stratified_paired_analysis 按 distinct_type_count 分层做
+   分层模型配对比较、逆方差合并并报告异质性 Q 与 crude 对照。
+   distinct 为主协变量；Shannon 熵、有效类型数 2^H、diversity_index
+   是 distinct 与类型计数的确定性变换，不作独立证据重复计入。
 2. 1.2 改写区分被压者不可推、支撑者可移（R3 优先），链式支撑
    测试覆盖为验收项（协议 1.2）。
 3. 变天时点第 80-120 步（200 步上限的 40%-60%），提前终止单独
