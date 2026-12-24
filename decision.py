@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""探界判定脚本（协议 v1.2 第 7 节 + BF01 冲突矩阵，独立入口）。
+"""探界判定脚本（协议 v1.3 第 7 节 + BF01 冲突矩阵，独立入口）。
+
+协议 v1.3 于 2026-12-24 经 WL 本人批准冻结（608 行，
+SHA-256 6b0e205bcc175bedbf7117fc731ed3441d156157d6767fcbae966cbf6ed7565b），
+取代 v1.2 为现行冻结版；冻结文本文件仍为 docs/protocol-v1.3-draft.md
+（文件名含 draft 为历史命名，文本一字未改以保哈希）。v1.4 附录
+（增量 9-27 口径）整包再报批，未冻结前为代码层约定。
 
 读 runner 归档 JSON（run-<system>-seed<master>.json，可传目录或
 文件列表），输出六维判定 JSON。判定口径：
@@ -19,7 +25,7 @@
   不静默跳过、不判成立；种子数 <12 时 BF01 不计算并标注，
   证伪仅依据 TOST 与 ECE。
 - sd_ref 逐指标：仅 Brier 类分数有冻结参照 SD 0.15；其余指标
-  不做 TOST/BF01 标准化，冻结时须逐指标写明（协议 v1.3 草案）。
+  不做 TOST/BF01 标准化，冻结时须逐指标写明（协议 v1.3）。
 
 冻结哈希清单：--write-manifest 生成 freeze-manifest.json
 （协议/环境/指标/判定脚本/金标准 manifest 等 SHA-256）；
@@ -48,7 +54,7 @@ from tanjie import bf01 as bf01_mod  # noqa: E402
 from tanjie import metrics, stats  # noqa: E402
 from tanjie.costs import compute_cost_config_hash  # noqa: E402
 
-PROTOCOL_VERSION = "tanjie-minimal-experiment-protocol-v1.2"
+PROTOCOL_VERSION = "tanjie-minimal-experiment-protocol-v1.3"
 BASELINES = ("B-vis", "G")          # A 下限参照，不参与胜负
 ABLATIONS = {"D": "intervention_prediction", "E": "exploration_efficiency",
              "F": "intervention_prediction"}
@@ -63,7 +69,7 @@ DIMENSIONS = {
 }
 PRIMARY = ("intervention_prediction", "transfer")
 MANIFEST_FILES = {
-    "protocol": "docs/protocol-v1.2-draft.md",
+    "protocol": "docs/protocol-v1.3-draft.md",
     "environment": "tanjie/env.py",
     "rules": "tanjie/rules.py",
     "metrics": "tanjie/metrics.py",
@@ -264,7 +270,7 @@ def _falsification(archives, dims: dict) -> dict:
             "ece_over_threshold_two_stages": ece_bad,
             "details": details,
             "note": "conflict_flag 时自动结论暂停、人工裁决；"
-                    "BF01 先验 Cauchy(0,0.707) 待冻结口径（v1.3 草案）"}
+                    "BF01 先验 Cauchy(0,0.707) 口径（v1.3 已冻结）"}
 
 
 def _ablations(archives) -> dict:

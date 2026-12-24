@@ -1,10 +1,10 @@
 {
-  "protocol_version": "tanjie-minimal-experiment-protocol-v1.2",
+  "protocol_version": "tanjie-minimal-experiment-protocol-v1.3",
   "generated_by": "decision.py --write-manifest",
   "files": {
     "protocol": {
-      "path": "docs/protocol-v1.2-draft.md",
-      "sha256": "654c51420d6e3b72de822a81353fb4ac80b951355676b9602b19bfa87cc05d82"
+      "path": "docs/protocol-v1.3-draft.md",
+      "sha256": "6b0e205bcc175bedbf7117fc731ed3441d156157d6767fcbae966cbf6ed7565b"
     },
     "environment": {
       "path": "tanjie/env.py",
@@ -16,7 +16,7 @@
     },
     "metrics": {
       "path": "tanjie/metrics.py",
-      "sha256": "8f33d15034f209dc01ce4f0b7ce7107c7bf98df1788aa8a2a19cabb7dfce2996"
+      "sha256": "d0bc4a10df2c6ce3bdbf231452c933c943e2181f257e05c39770476040245044"
     },
     "stats": {
       "path": "tanjie/stats.py",
@@ -28,7 +28,7 @@
     },
     "decision_script": {
       "path": "decision.py",
-      "sha256": "f983afee79ab0f00c0e8c8a01a0dcab9a70e7ff40619fc81a79a397282b0d68d"
+      "sha256": "85bf2d20c3f47a8d156be816e68ef6e9bf858c10e38c011fd227c1c870b25365"
     },
     "golden_manifest": {
       "path": "golden/manifest.json",
@@ -36,7 +36,7 @@
     },
     "costs": {
       "path": "tanjie/costs.py",
-      "sha256": "38479e98ac521c659c3b775669e6321e8b834877a76691c289ce07e472db7115"
+      "sha256": "2e77bfe1c8d5376d90ae3fd04236adf180643a6547f7ea0d576851ccf370aee5"
     }
   },
   "compute_cost_config_hash": "78cf2ff6ffda0f286638617bfc7a6d45bb78c35b7631a009b35fa8eaa17231c2",

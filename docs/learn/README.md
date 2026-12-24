@@ -41,7 +41,7 @@ flowchart LR
 | 问题 | 权威来源 |
 |---|---|
 | 框架设计意图 | [`../tech-spec-v2.md`](../tech-spec-v2.md) |
-| 实验怎么做、如何判定 | [`../protocol-v1.2-draft.md`](../protocol-v1.2-draft.md)（现行冻结版 v1.2；v1.3 草案、v1.4 附录草案待批准、现不生效） |
+| 实验怎么做、如何判定 | [`../protocol-v1.3-draft.md`](../protocol-v1.3-draft.md)（现行冻结版 v1.3，2026-12-24 WL 本人批准；v1.4 附录草案整包报批、现不生效） |
 | 当前实现了什么、没实现什么 | [`../../README.md`](../../README.md) 模块职责表与未实现清单 |
 | 某项技术的规格细节 | [`../bf01-spec.md`](../bf01-spec.md)、[`../golden-spec.md`](../golden-spec.md)、[`../o1-arbitration-draft.md`](../o1-arbitration-draft.md) |
 | 死路如何判定、何时转向、测到哪一门 | [`../strategy-and-testing.md`](../strategy-and-testing.md)（工程机制，不改协议判定线） |

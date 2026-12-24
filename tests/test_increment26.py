@@ -28,9 +28,10 @@ class TestGate4Check(unittest.TestCase):
     def test_blocked_items_are_the_known_ones(self):
         blocked = {i["item"] for i in check_gate4.collect()
                    if i["status"] == "blocked"}
-        # 封存保管方 + v1.3/v1.4 未冻结；若将来关闭，此测试须同步更新
+        # 封存保管方 + v1.4 未冻结。增量 27 更新：v1.3 已于
+        # 2026-12-24 经 WL 本人批准冻结，该项转 satisfied，
+        # blocked 由 3 降为 2；若将来再关闭，此测试须同步更新
         self.assertEqual(blocked, {"sealed_combo_hash_registered",
-                                   "protocol_v1.3_frozen",
                                    "protocol_v1.4_appendix_frozen"})
 
     def test_cli_json_and_strict_exit(self):
@@ -39,7 +40,7 @@ class TestGate4Check(unittest.TestCase):
         self.assertEqual(out.returncode, 0)
         payload = json.loads(out.stdout)
         self.assertFalse(payload["gate4_ready"])
-        self.assertEqual(payload["blocked_count"], 3)
+        self.assertEqual(payload["blocked_count"], 2)
         strict = subprocess.run(
             [sys.executable, "check_gate4.py", "--strict"],
             cwd=ROOT, capture_output=True, text=True)

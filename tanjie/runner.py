@@ -226,13 +226,28 @@ def _pool_fork_diagnostics(episodes: list[dict]) -> dict:
     }
 
 
+def _pooled_ece(episodes: list[dict]) -> dict:
+    pairs = [p for e in episodes for p in e.get("confidence_pairs", [])]
+    if not pairs:
+        return {"ece_pooled": float("nan"),
+                "ece_calibrated_pooled": float("nan"),
+                "ece_pooled_n": 0,
+                "ece_noise_floor_calibrated": float("nan")}
+    raw = [p[0] for p in pairs]
+    cal = [p[1] for p in pairs]
+    correct = [bool(p[2]) for p in pairs]
+    return {
+        "ece_pooled": metrics.expected_calibration_error(raw, correct),
+        "ece_calibrated_pooled":
+            metrics.expected_calibration_error(cal, correct),
+        "ece_pooled_n": len(pairs),
+        "ece_noise_floor_calibrated": metrics.ece_noise_floor(cal),
+    }
+
+
 def run_episode(agent: TanjieAgent, stage: str, seed: int,
                 max_steps: int = MAX_STEPS,
-                permutation: Optional[dict] = None,
-                include_step_records: bool = False) -> dict:
-    # include_step_records（增量 19）：默认不留步记录（账本体积
-    # 大、正式留档口径不变）；诊断（如 divergence 配对比较）
-    # 显式开启时回合结果附 step_records，仅供内存分析。
+                permutation: Optional[dict] = None) -> dict:
     env = GridWorldEnv(stage=stage, permutation=permutation,
                        shift=(stage == "shift"))
     obs = env.reset(seed=seed, rule_set_id=f"{stage}-{seed}")
@@ -328,6 +343,13 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
         # ECE 双列（增量 11）：ece 为原始置信度（旧口径不变），
         # ece_calibrated 为预测时点校准置信度的样本外 ECE。
         "ece": ece, "ece_calibrated": ece_calibrated,
+        # 池化 ECE 原始对（增量 27）：逐回合 n=40 的 ECE 估计量
+        # 噪声地板约 0.17（metrics.ece_noise_floor），与 0.15 线
+        # 同量级；阶段汇总据此算池化 ECE + 地板对照。评估方字段，
+        # 智能体不可见；[原始置信度, 校准置信度, correct]。
+        "confidence_pairs": [
+            [c, cal, bool(ok)] for c, cal, ok in zip(
+                confidences, calibrated_confidences, correct_flags)],
         "calibration": agent.uncertainty.calibration_summary(),
         "abstention_rate": abstentions / max(1, len(records)),
         "abstention_selectivity": metrics.abstention_selectivity(
@@ -418,8 +440,6 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
             step_losses, env.shift_record["step"], cap=max_steps)
         result["detection_latency"] = latency
         result["detection_censored"] = censored
-    if include_step_records:
-        result["step_records"] = records
     return result
 
 
@@ -427,8 +447,7 @@ def run_experiment(system: str, master_seed: int = 0,
                    episodes_per_stage: int = 30, max_steps: int = MAX_STEPS,
                    carry_state: bool = True,
                    pretrain_samples: Optional[int] = None,
-                   config_override: Optional[SystemConfig] = None,
-                   include_step_records: bool = False) -> dict:
+                   config_override: Optional[SystemConfig] = None) -> dict:
     """四关全流程。carry_state=True 为状态携带臂，False 为关间重置对照臂（协议 10.5）。
 
     config_override（增量 17）：消融臂以 dataclasses.replace 派生
@@ -462,8 +481,7 @@ def run_experiment(system: str, master_seed: int = 0,
             seed_manifest.append({"stage": stage, "episode": ep, "seed": seed})
             episodes.append(run_episode(
                 agent, stage, seed, max_steps=max_steps,
-                permutation=permutation if stage in ("transfer", "shift") else None,
-                include_step_records=include_step_records))
+                permutation=permutation if stage in ("transfer", "shift") else None))
         stage_results[stage] = episodes
     summary = {}
     for stage, episodes in stage_results.items():
@@ -489,6 +507,12 @@ def run_experiment(system: str, master_seed: int = 0,
                 [e["ece"] for e in metric_eps]),
             "ece_calibrated_median": _median_or_nan(
                 [e.get("ece_calibrated", float("nan")) for e in metric_eps]),
+            # 池化 ECE（增量 27，诊断口径）：跨回合合并置信度对后
+            # 同十箱等频定义；ece_noise_floor 为完美校准下同 n/
+            # 同置信度分布的估计量期望地板。逐回合中位数口径保留
+            # 不变，两口径并列报告，正式判定用哪一口径待 v1.4
+            # 附录冻结写明（不得事后挑低者）。
+            **_pooled_ece(metric_eps),
             "abstention_rate_mean": (
                 sum(e["abstention_rate"] for e in episodes) / len(episodes)
                 if episodes else 0.0),
@@ -527,6 +551,20 @@ def run_experiment(system: str, master_seed: int = 0,
                    if e.get("rule_statement_score")]
             entry["rule_statement_f1_median"] = (
                 sorted(f1s)[len(f1s) // 2] if f1s else None)
+            # 观察关专项汇总（增量 27，S10 核对）：F1 均值、陈述
+            # 非空率、探针 Brier 均值。观察期世界静止且探针真值
+            # 不回流智能体，未预训练系统陈述恒空、探针恒先验，
+            # 三字段并列使 S10 触发形态可机检、不靠人工翻回合。
+            entry["rule_statement_f1_mean"] = (
+                sum(f1s) / len(f1s) if f1s else None)
+            entry["rule_statement_nonempty_rate"] = (
+                sum(1 for e in episodes if e.get("rule_statement"))
+                / len(episodes) if episodes else None)
+            entry["probe_brier_mean"] = (
+                sum(probe_briers) / len(probe_briers)
+                if probe_briers else None)
+            entry["probe_count_total"] = sum(
+                e.get("probe_count", 0) for e in episodes)
         if stage == "shift":
             exposed = [e for e in episodes if e["shift_exposed"]]
             latencies = [e["detection_latency"] for e in exposed
@@ -578,7 +616,7 @@ def run_experiment(system: str, master_seed: int = 0,
         "tuning_log": [],
         "compute_cost_config_version": costs.COMPUTE_COST_CONFIG_VERSION,
         "compute_cost_config_hash": costs.compute_cost_config_hash(),
-        "protocol_version": "tanjie-minimal-experiment-protocol-v1.1-2026-12-23",
+        "protocol_version": "tanjie-minimal-experiment-protocol-v1.3",
     }
 
 

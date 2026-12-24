@@ -67,6 +67,30 @@ def expected_calibration_error(confidences: Sequence[float],
     return ece
 
 
+def ece_noise_floor(confidences: Sequence[float], bins: int = 10,
+                    sims: int = 400, seed: int = 0) -> float:
+    """完美校准下 ECE 估计量的期望噪声地板（增量 27，评估方诊断）。
+
+    给定实际置信度序列，假设真实正确率恰等于置信度，蒙特卡洛
+    重抽 correct 标记并按同一十箱等频口径算 ECE，返回均值。
+    单回合 n=40（每箱 4 条）时地板约 0.15-0.17，与证伪线 0.15
+    同量级：逐回合 ECE 中位数在 0.15 附近徘徊主要是估计量
+    小样本上偏，不是校准失败的证据。池化（跨回合合并置信度
+    对，n=600）地板约 0.04。本函数只作诊断参照，不改协议
+    6.5 ECE 定义与 0.15 判定线；正式判定口径（逐回合中位数
+    vs 池化）须在 v1.4 附录冻结时写明，不得事后挑低者。
+    """
+    confs = [float(c) for c in confidences]
+    if not confs or sims <= 0:
+        return float("nan")
+    rng = random.Random(seed)
+    total = 0.0
+    for _ in range(sims):
+        correct = [rng.random() < c for c in confs]
+        total += expected_calibration_error(confs, correct, bins=bins)
+    return total / sims
+
+
 def risk_coverage_auc(confidences: Sequence[float],
                       correct: Sequence[bool],
                       min_coverage: float = 0.7) -> float:
