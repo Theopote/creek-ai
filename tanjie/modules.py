@@ -132,6 +132,19 @@ class StructuralCausalModel(Module):
     # 池化节点激活后，格计数先验均值改由同色异形+同形异色
     # 邻居计数经验估计（层级回退），先验总伪计数不变。
     POOLED_NODE = "displacement_pooled_backoff"
+    # 结构候选形态筛选（增量 24）：两种新形态先影子计数 + 沙盒
+    # 测触发后预测改变率，零改变者淘汰不进候选集/消融；存活者
+    # 才进 propose_and_validate 候选集与预测路径（见 pilot i）。
+    # (1) 隐藏类别后验条件节点：按预测时点（结果更新前）后验
+    # 边际 P(h=1) 二分分格，与既有软计数混合不同——硬分格计数
+    # 替换格计数；边际恒 0.5 时分格退化为单格、预测不改变，
+    # 正是筛选要测的零改变形态。分格用更新前边际防结果泄漏
+    # （更新后边际含本次结果，条件于它等于偷看答案）。
+    HIDDEN_CONDITIONAL_NODE = "displacement_by_hidden_posterior"
+    # (2) 物体间交互边节点：按目标四邻域有无其他物体分格
+    # （邻接是 R6 链式/R3 支撑的共同关系形态；候选生成已排除
+    # 头顶有物与目的地被占，剩余邻接变异来自侧/下方邻居）。
+    INTERACTION_EDGE_NODE = "displacement_by_interaction_edge"
     PRIOR_TOTAL = 5.5  # dist_from_counts 默认先验伪计数总量
     # 隐藏类别后验（增量 9）：基数与协议 1.1 一致；epsilon 为混杂
     # 似然地板（代码层约定，未经失配校准，正式实验前须冻结或降级）
@@ -156,6 +169,14 @@ class StructuralCausalModel(Module):
             defaultdict(Counter)
         self.shape_displacement_counts: dict[int, Counter] = \
             defaultdict(Counter)
+        # 增量 24 候选形态影子计数（激活前亦收集，同 conditional
+        # 口径）：key=(color, shape, hidden_bin/neighbor_present)
+        self.hidden_bin_counts: dict[tuple, Counter] = defaultdict(Counter)
+        self.interaction_counts: dict[tuple, Counter] = defaultdict(Counter)
+        # 最近一次转移的预测时点后验边际（智能体留档事件特征用；
+        # 计算已在 update_from_transition 内按枚举扫描记账）
+        self.last_hidden_marginal_p1_pre: Optional[float] = None
+        self.last_hidden_bin_pre: Optional[int] = None
         self.active_nodes: set[str] = set()
         # 联动计数：key=color -> [联动发生次数, 总次数]
         self.linkage_counts: dict[int, list[int]] = defaultdict(lambda: [0, 0])
@@ -404,9 +425,37 @@ class StructuralCausalModel(Module):
 
     def predict_displacement(self, color: int, shape: int,
                              mass: Optional[int] = None,
-                             obj_id: Optional[int] = None) -> dict[str, float]:
+                             obj_id: Optional[int] = None,
+                             neighbor_present: Optional[bool] = None
+                             ) -> dict[str, float]:
         counts = self.displacement_counts.get((color, shape), Counter())
-        if self.CONDITIONAL_NODE in self.active_nodes and mass is not None:
+        # 结构分格节点优先权（增量 24）：隐藏后验条件 > 交互边 >
+        # mass 条件；分格计数充足（≥CONDITIONAL_MIN_COUNT）才
+        # 接管，且接管后跳过下方软计数混合——否则混合恒覆盖
+        # 分格分布，节点提交了也不改变活预测（筛选改变率与活
+        # 路径脱节）。池化节点仍只作先验层与分格共存。
+        structural_split = False
+        if self.HIDDEN_CONDITIONAL_NODE in self.active_nodes \
+                and obj_id is not None and self.hidden_posterior_enabled:
+            self.register_hidden_objects([obj_id])
+            # 边际扫描按枚举记账延续（增量 10 口径）
+            bin_pre = 1 if self.hidden_marginal(obj_id)[1] >= 0.5 else 0
+            split = self.hidden_bin_counts.get(
+                (color, shape, bin_pre), Counter())
+            if sum(split.values()) >= self.CONDITIONAL_MIN_COUNT:
+                counts = split
+                structural_split = True
+        if not structural_split \
+                and self.INTERACTION_EDGE_NODE in self.active_nodes \
+                and neighbor_present is not None:
+            split = self.interaction_counts.get(
+                (color, shape, int(bool(neighbor_present))), Counter())
+            if sum(split.values()) >= self.CONDITIONAL_MIN_COUNT:
+                counts = split
+                structural_split = True
+        if not structural_split \
+                and self.CONDITIONAL_NODE in self.active_nodes \
+                and mass is not None:
             cond = self.conditional_counts.get((color, shape, mass), Counter())
             if sum(cond.values()) >= self.CONDITIONAL_MIN_COUNT:
                 counts = cond  # 新节点进入预测路径（审查修复第 5 条）
@@ -416,7 +465,9 @@ class StructuralCausalModel(Module):
         # 后验混合（增量 9）：隐藏条件软计数充足时，按该物体边际
         # 后验混合两类位移分布；不足/消融/未登记回退边际口径。
         # 两分量各分一半先验总量（增量 18，见 dist_from_counts）。
-        if self.hidden_posterior_enabled and obj_id is not None \
+        # 结构分格节点接管时不混合（增量 24 优先权，见上）。
+        if not structural_split \
+                and self.hidden_posterior_enabled and obj_id is not None \
                 and mass is not None:
             self.register_hidden_objects([obj_id])
             soft = [self.hidden_displacement_counts.get(
@@ -487,16 +538,32 @@ class StructuralCausalModel(Module):
                                displacement: int, linked: bool,
                                mass: Optional[int] = None,
                                obj_id: Optional[int] = None,
-                               linkage_observations=()) -> float:
+                               linkage_observations=(),
+                               neighbor_present: Optional[bool] = None
+                               ) -> float:
         """参数更新并返回解释残差（预测概率的负对数）。
 
         obj_id/linkage_observations 给定时同步更新隐藏后验剖面
         （增量 9）并按更新后边际软计数隐藏条件分布；残差按更新前
         预测计算（先预测后学习，不偷看结果）。
+        增量 24 影子计数：hidden_bin 取**更新前**边际二分
+        （边际扫描按枚举记账延续，不免费），neighbor_present
+        由智能体按干预前观测传入；两者只进影子计数与事件特征，
+        筛选存活前不改变预测路径。
         """
-        dist = self.predict_displacement(color, shape, mass, obj_id=obj_id)
+        dist = self.predict_displacement(
+            color, shape, mass, obj_id=obj_id,
+            neighbor_present=neighbor_present)
         cat = str(max(-2, min(2, displacement)))
         residual = -math.log(max(dist.get(cat, 1e-9), 1e-9))
+        # 预测时点边际（后验更新前）：分格特征防结果泄漏
+        self.last_hidden_marginal_p1_pre = None
+        self.last_hidden_bin_pre = None
+        if obj_id is not None and self.hidden_posterior_enabled:
+            self.register_hidden_objects([obj_id])
+            p1_pre = self.hidden_marginal(obj_id)[1]
+            self.last_hidden_marginal_p1_pre = p1_pre
+            self.last_hidden_bin_pre = 1 if p1_pre >= 0.5 else 0
         if obj_id is not None:
             self.update_hidden_posterior(
                 obj_id, color, displacement=displacement,
@@ -523,6 +590,13 @@ class StructuralCausalModel(Module):
                 soft[1] += marginal[h]
                 if linked:
                     soft[0] += marginal[h]
+        # 增量 24 影子计数（候选形态筛选/提交种子来源）
+        if self.last_hidden_bin_pre is not None:
+            self.hidden_bin_counts[
+                (color, shape, self.last_hidden_bin_pre)][cat] += 1
+        if neighbor_present is not None:
+            self.interaction_counts[
+                (color, shape, int(bool(neighbor_present)))][cat] += 1
         self.provenance[f"displacement[{color},{shape}]"] = "self_verified"
         self.residual_history.append(residual)
         self._charge("scm_update")
@@ -1532,8 +1606,12 @@ class ActiveIntervention(Module):
         for o in obs.objects:
             if o.held or (o.x, o.y) in burdened:
                 continue
-            dist = scm.predict_displacement(o.color, o.shape, o.mass,
-                                            obj_id=o.id)
+            dist = scm.predict_displacement(
+                o.color, o.shape, o.mass, obj_id=o.id,
+                neighbor_present=any(
+                    p.id != o.id and not p.held
+                    and abs(p.x - o.x) + abs(p.y - o.y) == 1
+                    for p in obs.objects))
             sample_count = sum(scm.displacement_counts.get((o.color, o.shape), Counter()).values())
             epistemic, aleatoric = uncertainty.decompose(dist, sample_count)
             for dx, dy in self.DIRECTIONS:
@@ -1644,12 +1722,26 @@ class StructuralPlasticity(Module):
     # step 重置会误 block 新回合早期诊断。
     ATTEMPT_COOLDOWN_RESIDUALS = 20
 
-    def __init__(self, enabled: bool = True):
+    # 候选形态全集（增量 24 筛选后）：mass 条件/池化（增量 18）
+    # + 隐藏后验条件/交互边（增量 24，改变率非零存活，pilot i）
+    CANDIDATE_FORMS = (
+        (StructuralCausalModel.CONDITIONAL_NODE, "conditional"),
+        (StructuralCausalModel.POOLED_NODE, "pooled"),
+        (StructuralCausalModel.HIDDEN_CONDITIONAL_NODE,
+         "hidden_conditional"),
+        (StructuralCausalModel.INTERACTION_EDGE_NODE, "interaction_edge"),
+    )
+
+    def __init__(self, enabled: bool = True,
+                 allowed_candidates: Optional[set] = None):
         super().__init__(enabled)
         self.versions: list[dict] = []
         self.rollback_count = 0
         self.rollback_energy = 0.0
         self._last_attempt_residual_n: Optional[int] = None
+        # 消融臂按形态关闭候选（增量 24）：None=全集；关闭的形态
+        # 不进沙盒比较，其余形态照常——隔离单形态贡献。
+        self.allowed_candidates = allowed_candidates
 
     def diagnose(self, scm: StructuralCausalModel, step: int) -> Optional[AttributionDiagnosis]:
         if self._last_attempt_residual_n is not None and \
@@ -1688,25 +1780,51 @@ class StructuralPlasticity(Module):
         return train, holdout
 
     @staticmethod
-    def _holdout_log_loss(train: list[dict], holdout: list[dict],
-                          mode: str = "marginal") -> float:
-        """留出 log loss：marginal 格计数 / conditional 按 mass
-        分格 / pooled 格计数+邻居经验先验（增量 18）。"""
+    def _holdout_distributions(train: list[dict], holdout: list[dict],
+                               mode: str = "marginal") -> list[dict]:
+        """留出事件逐条预测分布（沙盒 log loss 与预测改变率同源）。
+
+        mode：marginal 格计数 / conditional 按 mass 分格 / pooled
+        格计数+邻居经验先验（增量 18）/ hidden_conditional 按
+        预测时点后验边际二分分格 / interaction_edge 按四邻域
+        有无邻居分格（增量 24 筛选形态）。新形态事件缺特征
+        （旧事件/消融关后验）时该条退化边际分布——不改变预测
+        如实计入改变率分母，不静默剔除。
+        """
         cell: dict[tuple, Counter] = defaultdict(Counter)
         cond: dict[tuple, Counter] = defaultdict(Counter)
+        hidden_bin: dict[tuple, Counter] = defaultdict(Counter)
+        interaction: dict[tuple, Counter] = defaultdict(Counter)
         by_color: dict[int, Counter] = defaultdict(Counter)
         by_shape: dict[int, Counter] = defaultdict(Counter)
         for e in train:
             cat = str(e["outcome"])
             cell[(e["color"], e["shape"])][cat] += 1
             cond[(e["color"], e["shape"], e["mass"])][cat] += 1
+            if e.get("hidden_bin") is not None:
+                hidden_bin[(e["color"], e["shape"],
+                            int(e["hidden_bin"]))][cat] += 1
+            if e.get("neighbor_present") is not None:
+                interaction[(e["color"], e["shape"],
+                             int(bool(e["neighbor_present"])))][cat] += 1
             by_color[e["color"]][cat] += 1
             by_shape[e["shape"]][cat] += 1
-        total = 0.0
+        dists = []
         for e in holdout:
             if mode == "conditional":
                 dist = StructuralCausalModel.dist_from_counts(
                     cond.get((e["color"], e["shape"], e["mass"]), Counter()))
+            elif mode == "hidden_conditional" \
+                    and e.get("hidden_bin") is not None:
+                dist = StructuralCausalModel.dist_from_counts(
+                    hidden_bin.get((e["color"], e["shape"],
+                                    int(e["hidden_bin"])), Counter()))
+            elif mode == "interaction_edge" \
+                    and e.get("neighbor_present") is not None:
+                dist = StructuralCausalModel.dist_from_counts(
+                    interaction.get((e["color"], e["shape"],
+                                     int(bool(e["neighbor_present"]))),
+                                    Counter()))
             elif mode == "pooled":
                 cell_counts = cell.get((e["color"], e["shape"]), Counter())
                 neighbor: Counter = Counter()
@@ -1722,27 +1840,69 @@ class StructuralPlasticity(Module):
             else:
                 dist = StructuralCausalModel.dist_from_counts(
                     cell.get((e["color"], e["shape"]), Counter()))
-            total += -math.log(max(dist.get(str(e["outcome"]), 1e-9), 1e-9))
+            dists.append(dist)
+        return dists
+
+    @staticmethod
+    def _holdout_log_loss(train: list[dict], holdout: list[dict],
+                          mode: str = "marginal") -> float:
+        """留出 log loss（分布口径见 _holdout_distributions）。"""
+        dists = StructuralPlasticity._holdout_distributions(
+            train, holdout, mode=mode)
+        total = sum(-math.log(max(d.get(str(e["outcome"]), 1e-9), 1e-9))
+                    for d, e in zip(dists, holdout))
         return total / len(holdout) if holdout else float("nan")
+
+    @staticmethod
+    def prediction_change_rate(train: list[dict], holdout: list[dict],
+                               mode: str) -> dict:
+        """候选形态触发后预测改变率（增量 24 筛选判据）。
+
+        以沙盒同划分训练计数构造候选分布，与边际基线分布逐条
+        比较留出事件：changed_rate = 全变差距离 TV>1e-9 的
+        占比（零即形态从不改变预测，淘汰不进消融）；
+        argmax_changed_rate 与 mean_tv 为量级参照。只测
+        「是否改变预测」，不测改善——改善仍认沙盒边际 0.02，
+        不放宽。
+        """
+        base = StructuralPlasticity._holdout_distributions(
+            train, holdout, mode="marginal")
+        cand = StructuralPlasticity._holdout_distributions(
+            train, holdout, mode=mode)
+        if not holdout:
+            return {"n": 0, "changed_rate": 0.0,
+                    "argmax_changed_rate": 0.0, "mean_tv": 0.0}
+        tvs = [0.5 * sum(abs(c.get(k, 0.0) - b.get(k, 0.0))
+                         for k in set(b) | set(c))
+               for b, c in zip(base, cand)]
+        argmax_changed = sum(
+            1 for b, c in zip(base, cand)
+            if max(b, key=b.get) != max(c, key=c.get))
+        return {
+            "n": len(holdout),
+            "changed_rate": sum(1 for tv in tvs if tv > 1e-9) / len(tvs),
+            "argmax_changed_rate": argmax_changed / len(tvs),
+            "mean_tv": sum(tvs) / len(tvs),
+        }
 
     def propose_and_validate(self, scm: StructuralCausalModel,
                              diagnosis: AttributionDiagnosis,
                              episodic_events: list[dict]) -> StructuralChangeProposal:
         """候选结构沙盒留出验证（审查修复第 5 条，替代残差折扣占位）。
 
-        候选两种（增量 18）：mass 条件节点与邻居池化回退节点，
-        同场与边际基线比较、取改善最优者；改善 > 边际才 passed，
-        逐候选改善留档（双候选多重比较如实标注，边际未因此
-        放宽）。数据不足/候选全已激活时 passed=False 并注明
+        候选四种：mass 条件/邻居池化（增量 18）+ 隐藏后验条件/
+        交互边（增量 24 筛选存活：触发后预测改变率非零，见
+        pilot i §1），同场与边际基线比较、取改善最优者；改善
+        > 边际 0.02 才 passed（不放宽），逐候选改善与预测
+        改变率留档（多候选多重比较如实标注）。消融关闭的形态
+        不进比较。数据不足/候选全已激活时 passed=False 并注明
         reason（不收费回滚，由智能体按 reason 区分）。
         """
         self._last_attempt_residual_n = len(scm.residual_history)
-        candidates = [
-            (StructuralCausalModel.CONDITIONAL_NODE, "conditional"),
-            (StructuralCausalModel.POOLED_NODE, "pooled"),
-        ]
-        candidates = [(n, m) for n, m in candidates
-                      if n not in scm.active_nodes]
+        candidates = [(n, m) for n, m in self.CANDIDATE_FORMS
+                      if n not in scm.active_nodes
+                      and (self.allowed_candidates is None
+                           or n in self.allowed_candidates)]
         proposal = StructuralChangeProposal(
             diff={"add_nodes": [], "add_edges": []},
             justification=f"diagnosis:{diagnosis.conclusion}",
@@ -1762,9 +1922,12 @@ class StructuralPlasticity(Module):
         baseline = self._holdout_log_loss(train, holdout, mode="marginal")
         improvements = {}
         losses = {}
+        change_rates = {}
         for node, mode in candidates:
             losses[node] = self._holdout_log_loss(train, holdout, mode=mode)
             improvements[node] = baseline - losses[node]
+            change_rates[node] = self.prediction_change_rate(
+                train, holdout, mode)
         node = max(improvements, key=improvements.get)
         candidate = losses[node]
         improvement = improvements[node]
@@ -1776,9 +1939,10 @@ class StructuralPlasticity(Module):
             "reason": "holdout_improvement" if passed else "no_holdout_improvement",
             "candidate_node": node,
             "candidate_improvements": improvements,
+            "candidate_prediction_change_rates": change_rates,
             "multiple_candidate_note": (
-                "双候选同场取最优，多重比较未校正；边际保持 "
-                "0.02 不放宽，正式判定须校准（O2/M6c）。"),
+                f"{len(candidates)} 候选同场取最优，多重比较未校正；"
+                "边际保持 0.02 不放宽，正式判定须校准（O2/M6c）。"),
             "baseline_log_loss": baseline,
             "candidate_log_loss": candidate,
             "improvement_per_event": improvement,
@@ -1793,12 +1957,29 @@ class StructuralPlasticity(Module):
                 "相对嵌套零模型的表观改善可能误报（ntps-proto M6c），"
                 "正式判定前须校准阈值。"),
             "train_n": len(train), "holdout_n": len(holdout)}
-        if passed and node == StructuralCausalModel.CONDITIONAL_NODE:
-            # 提交时用全部事件种子条件计数（训练+留出均为智能体可见数据）
+        if passed:
+            # 提交时用全部事件种子分格计数（训练+留出均为智能体
+            # 可见数据）；影子计数已同步收集，种子为下限保证。
             seed_counts: dict[tuple, Counter] = defaultdict(Counter)
-            for e in train + holdout:
-                seed_counts[(e["color"], e["shape"], e["mass"])][str(e["outcome"])] += 1
-            proposal.payload = {"conditional_counts": dict(seed_counts)}
+            if node == StructuralCausalModel.CONDITIONAL_NODE:
+                for e in train + holdout:
+                    seed_counts[(e["color"], e["shape"],
+                                 e["mass"])][str(e["outcome"])] += 1
+                proposal.payload = {"conditional_counts": dict(seed_counts)}
+            elif node == StructuralCausalModel.HIDDEN_CONDITIONAL_NODE:
+                for e in train + holdout:
+                    if e.get("hidden_bin") is not None:
+                        seed_counts[(e["color"], e["shape"],
+                                     int(e["hidden_bin"]))][
+                                         str(e["outcome"])] += 1
+                proposal.payload = {"hidden_bin_counts": dict(seed_counts)}
+            elif node == StructuralCausalModel.INTERACTION_EDGE_NODE:
+                for e in train + holdout:
+                    if e.get("neighbor_present") is not None:
+                        seed_counts[(e["color"], e["shape"],
+                                     int(bool(e["neighbor_present"])))][
+                                         str(e["outcome"])] += 1
+                proposal.payload = {"interaction_counts": dict(seed_counts)}
         return proposal
 
     def commit(self, scm: StructuralCausalModel,
@@ -1812,10 +1993,12 @@ class StructuralPlasticity(Module):
             scm.active_nodes.add(node)  # 节点进入预测路径
         for a, b in proposal.diff.get("add_edges", []):
             scm.edges.add((a, b))
-        for key, counter in proposal.payload.get("conditional_counts", {}).items():
-            for cat, n in counter.items():
-                scm.conditional_counts[key][cat] = max(
-                    scm.conditional_counts[key][cat], n)
+        for attr in ("conditional_counts", "hidden_bin_counts",
+                     "interaction_counts"):
+            target = getattr(scm, attr)
+            for key, counter in proposal.payload.get(attr, {}).items():
+                for cat, n in counter.items():
+                    target[key][cat] = max(target[key][cat], n)
         scm.version += 1
         for node in proposal.diff.get("add_nodes", []):
             scm.provenance[node] = "self_verified"

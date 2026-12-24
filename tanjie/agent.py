@@ -78,6 +78,11 @@ class SystemConfig:
     # False 为消融（前 40 步耗尽原行为）。所有可干预系统同口径
     # （含 E/G/B-vis），隔离选择机制而非配额时机差异。
     intervention_pacing: bool = True
+    # 结构候选形态消融（增量 24）：两新形态经触发后预测改变率
+    # 筛选存活进候选集（pilot i §1）；False 为单形态消融臂
+    # （该形态不进沙盒比较，其余形态照常），隔离其贡献。
+    hidden_conditional_candidate: bool = True
+    interaction_edge_candidate: bool = True
     pretrain_samples: int = 0       # B-vis：10000（协议第 3 节），冒烟可调小
     frozen_topology: bool = False
     placeholder: bool = False       # B-oracle 仅参照占位
@@ -101,8 +106,17 @@ class TanjieAgent:
         self.scm = M.StructuralCausalModel(
             hidden_posterior_enabled=config.hidden_posterior)
         self.intervention = M.ActiveIntervention()
+        allowed = {n for n, _ in M.StructuralPlasticity.CANDIDATE_FORMS}
+        if not config.hidden_conditional_candidate:
+            allowed.discard(
+                M.StructuralCausalModel.HIDDEN_CONDITIONAL_NODE)
+        if not config.interaction_edge_candidate:
+            allowed.discard(
+                M.StructuralCausalModel.INTERACTION_EDGE_NODE)
         self.plasticity = M.StructuralPlasticity(
-            enabled=config.structural_plasticity and not config.frozen_topology)
+            enabled=config.structural_plasticity
+            and not config.frozen_topology,
+            allowed_candidates=allowed)
         self.episodic = M.EpisodicMemory()
         self.semantic = M.SemanticMemory()
         self.uncertainty = M.UncertaintyEstimator(
@@ -175,6 +189,13 @@ class TanjieAgent:
     def _pacing_allows(self, step: int, used: int) -> bool:
         return used < self._pacing_cap(step)
 
+    @staticmethod
+    def _neighbor_present_obs(obs: Observation, obj) -> bool:
+        """交互边特征（增量 24）：目标四邻域有无其他未拿起物体。"""
+        return any(p.id != obj.id and not p.held
+                   and abs(p.x - obj.x) + abs(p.y - obj.y) == 1
+                   for p in obs.objects)
+
     # ---------- B-vis 预训练接口（协议第 3 节、10.3） ----------
     def pretrain(self, env_factory, samples: Optional[int] = None,
                  steps_per_sample: int = 200) -> dict:
@@ -204,7 +225,8 @@ class TanjieAgent:
                 mark = self.total_compute_energy()
                 dist = self.scm.predict_displacement(
                     target.color, target.shape, target.mass,
-                    obj_id=target.id)
+                    obj_id=target.id,
+                    neighbor_present=self._neighbor_present_obs(obs, target))
                 interface.register_prediction(action, PredictionDistribution(
                     variable=f"displacement[obj{target.id}]",
                     displacement_dist=dict(dist),
@@ -294,14 +316,27 @@ class TanjieAgent:
                 "obj_id": o.id, "color": before[o.id][2],
                 "moved": (o.x - bx, o.y - by) == (dx, dy),
                 "censored": censored})
+        # 交互边特征（增量 24）：干预前目标四邻域有无其他物体
+        neighbor_present = any(
+            oid != action.obj_id
+            and abs(v[0] - b[0]) + abs(v[1] - b[1]) == 1
+            and (len(v) < 6 or not v[5])
+            for oid, v in before.items())
         residual = self.scm.update_from_transition(
             b[2], b[3], displacement, linked, mass=b[4],
             obj_id=action.obj_id,
-            linkage_observations=linkage_observations)
+            linkage_observations=linkage_observations,
+            neighbor_present=neighbor_present)
         return {"displacement": displacement, "linked": linked,
                 "residual": residual,
                 "hidden_posterior": self.scm.hidden_posterior_summary(),
-                "features": {"color": b[2], "shape": b[3], "mass": b[4]}}
+                "features": {"color": b[2], "shape": b[3], "mass": b[4],
+                             # 增量 24 筛选特征：预测时点边际二分
+                             # （更新前，防泄漏）+ 邻居在场
+                             "hidden_bin": self.scm.last_hidden_bin_pre,
+                             "hidden_marginal_p1_pre":
+                                 self.scm.last_hidden_marginal_p1_pre,
+                             "neighbor_present": neighbor_present}}
 
     def rule_statement(self) -> dict:
         """观察关结束提交规则陈述（协议第 5 节）：预测的规则类型与参数（占位推断）。"""
@@ -376,7 +411,8 @@ class TanjieAgent:
             if obs.objects:
                 focal = obs.objects[obs.step % len(obs.objects)]
                 dist = self.scm.predict_displacement(
-                    focal.color, focal.shape, focal.mass, obj_id=focal.id)
+                    focal.color, focal.shape, focal.mass, obj_id=focal.id,
+                    neighbor_present=self._neighbor_present_obs(obs, focal))
                 probe_action = Action("push", focal.id, (1, 0))
                 interface.register_prediction(probe_action, PredictionDistribution(
                     variable=f"observe_probe_displacement[obj{focal.id}]",
@@ -573,7 +609,14 @@ class TanjieAgent:
                        "residual": t_residual,
                        "features": {"color": target_before[2],
                                     "shape": target_before[3],
-                                    "mass": target_before[4]}}
+                                    "mass": target_before[4],
+                                    "hidden_bin": None,
+                                    "hidden_marginal_p1_pre": None,
+                                    "neighbor_present": any(
+                                        oid != proposal.action.obj_id
+                                        and abs(v[0] - target_before[0])
+                                        + abs(v[1] - target_before[1]) == 1
+                                        for oid, v in before.items())}}
         trace.append("UPDATE")
         if learned:
             cat = str(max(-2, min(2, learned["displacement"])))
