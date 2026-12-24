@@ -1,7 +1,9 @@
-"""增量 11：Platt 频率校准、弃权联动、ECE 双列留档。"""
+"""增量 11：Platt 频率校准、弃权联动、ECE 双列留档。
+增量 12：拟合记账独立常数项、防泄漏（不读留出/考试数据）。"""
+import inspect
 import unittest
 
-from tanjie import metrics
+from tanjie import costs, metrics
 from tanjie.modules import UncertaintyEstimator
 from tanjie.runner import run_episode
 from tanjie.systems import build_agent
@@ -127,6 +129,96 @@ class TestCalibrationArchive(unittest.TestCase):
         # 消融下校准 ECE 与原始 ECE 相等（恒等映射）
         if result["ece"] == result["ece"]:
             self.assertAlmostEqual(result["ece_calibrated"], result["ece"])
+
+
+class TestCalibrationCostAccounting(unittest.TestCase):
+    """增量 12：拟合成本独立常数项、哈希升版须重冻结。"""
+
+    def test_fit_charges_per_sample_item(self):
+        est = UncertaintyEstimator()
+        _feed(est, OVERCONFIDENT)  # 400 条，record_outcome 已多次重拟合
+        before = est.compute_energy
+        n = len(est.confidence_history)
+        est.fit_calibration()
+        self.assertAlmostEqual(
+            est.compute_energy - before,
+            costs.COMPUTE_ENERGY_COSTS["calibration_fit_per_sample"] * n)
+        # 与增量 11 折算口径等量：0.02 * n/100
+        self.assertAlmostEqual(
+            costs.COMPUTE_ENERGY_COSTS["calibration_fit_per_sample"],
+            costs.COMPUTE_ENERGY_COSTS["uncertainty_decompose"] / 100.0)
+
+    def test_insufficient_no_charge_rejected_charges(self):
+        est = UncertaintyEstimator()
+        _feed(est, [(0.9, 0.5)], per_level=10)
+        est.fit_calibration()
+        self.assertEqual(est.compute_energy, 0.0)  # 未运行 Newton 不收费
+        # 置信度与正确率反相关 → 斜率非正被拒，但计算已发生照常收费
+        est2 = UncertaintyEstimator()
+        _feed(est2, [(0.95, 0.1), (0.55, 0.9)])
+        summary = est2.fit_calibration()
+        self.assertEqual(summary["calibration_status"],
+                         "rejected_nonpositive_slope")
+        self.assertGreater(est2.compute_energy, 0.0)
+        self.assertEqual(est2.calibrate_confidence(0.9), 0.9)  # 保持恒等
+
+    def test_cost_table_v3_hash_changed(self):
+        self.assertEqual(costs.COMPUTE_COST_CONFIG_VERSION,
+                         "compute-costs-v3-2026-12-24")
+        self.assertIn("calibration_fit_per_sample",
+                      costs.COMPUTE_ENERGY_COSTS)
+        # v2 表哈希作废（附录 E.5 哈希链），新哈希须整表重新冻结
+        self.assertNotEqual(
+            costs.compute_cost_config_hash(),
+            "12dadc489e3c8d36479996f870a35f916fb3a97b46140a2d20c82ac1e5f12c9d")
+
+
+class TestCalibrationNoLeakage(unittest.TestCase):
+    """增量 12：校准只读自已对账历史，不读留出/考试/封存数据。"""
+
+    def test_source_references_no_external_data(self):
+        # 校准三函数的代码标识符不得引用外部数据源
+        for fn in (UncertaintyEstimator.fit_calibration,
+                   UncertaintyEstimator.record_outcome,
+                   UncertaintyEstimator.calibrate_confidence):
+            src = inspect.getsource(fn)
+            for token in ("sealed", "holdout", "golden", "exam",
+                          "custodian", "audit_log", "env."):
+                self.assertNotIn(token, src, f"{fn.__name__} 引用 {token}")
+        # modules.py 不导入封存/金标准/runner（评估方）模块
+        import tanjie.modules as modules
+        mod_src = inspect.getsource(modules)
+        for token in ("from .sealed", "from .golden", "from .runner",
+                      "import sealed", "import golden"):
+            self.assertNotIn(token, mod_src)
+
+    def test_fit_depends_only_on_own_history(self):
+        # 同历史同参数；外部（伪造留出/考试）数据挂在对象上不影响拟合
+        est_a, est_b = UncertaintyEstimator(), UncertaintyEstimator()
+        _feed(est_a, OVERCONFIDENT)
+        _feed(est_b, OVERCONFIDENT)
+        est_b.holdout_fake = [(0.99, True)] * 1000
+        est_b.exam_fake = [(0.01, False)] * 1000
+        sum_a, sum_b = est_a.fit_calibration(), est_b.fit_calibration()
+        self.assertEqual(sum_a["platt_a"], sum_b["platt_a"])
+        self.assertEqual(sum_a["platt_b"], sum_b["platt_b"])
+        # 历史顺序之外无隐藏输入：清空历史后回到冷启动恒等
+        est_a.confidence_history.clear()
+        est_a.calibration_version = UncertaintyEstimator.UNCALIBRATED_VERSION
+        self.assertEqual(est_a.fit_calibration()["calibration_status"],
+                         "insufficient_data")
+
+    def test_agent_history_is_own_outcomes_only(self):
+        # 智能体历史只来自自身已执行干预对账：条数 ≤ 干预数，
+        # 弃权步不写入；弃权率前缀配额 ≤30% 与选择性报告保留
+        agent = build_agent("C", seed=0)
+        result = run_episode(agent, "intervene", seed=1, max_steps=60)
+        self.assertLessEqual(len(agent.uncertainty.confidence_history),
+                             result["interventions"])
+        self.assertEqual(result["calibration"]["history_n"],
+                         len(agent.uncertainty.confidence_history))
+        self.assertLessEqual(result["abstention_rate"], 0.30 + 1e-9)
+        self.assertIn("abstention_selectivity", result)
 
 
 if __name__ == "__main__":

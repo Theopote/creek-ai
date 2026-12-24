@@ -24,12 +24,20 @@
   新表为代码层约定，正式实验前须经协议修订整表重新冻结
   （附录草案 docs/protocol-v1.4-appendix-draft.md），未冻结前
   不得宣称已冻结协议参数，正式分析附 ±50% 缩放敏感性。
+- 校准拟合（增量 12）：Platt 拟合按历史样本数计费
+  calibration_fit_per_sample=0.0002/样本，独立成项（增量 11
+  折算进 uncertainty_decompose 的平价口径作废）。数值与旧
+  折算等量（0.02×n/100=0.0002n），故升版只改记账归属、
+  不改能量量级；历史 400 条单次拟合 0.08 能量，与
+  scm_update 同量级以下。新增项使配置哈希再变（v2 表哈希
+  12dadc48… 作废），须随 v1.4 整表重新冻结，未冻结前同为
+  代码层约定。
 """
 from __future__ import annotations
 
 from .types import canonical_hash
 
-COMPUTE_COST_CONFIG_VERSION = "compute-costs-v2-2026-12-24"
+COMPUTE_COST_CONFIG_VERSION = "compute-costs-v3-2026-12-24"
 
 # 每单位操作折算的协议能量（约定常数，非物理测量，见模块 docstring）
 COMPUTE_ENERGY_COSTS: dict[str, float] = {
@@ -48,6 +56,9 @@ COMPUTE_ENERGY_COSTS: dict[str, float] = {
     # 隐藏后验枚举（增量 10）：每个假设一次扫描/扩增的折算能量，
     # 按实际假设数（联动模式×锚点模式×2^物体数）记账，见 docstring
     "hidden_posterior_per_hypothesis": 0.00005,
+    # 校准拟合（增量 12）：Platt Newton 拟合每条历史样本的折算
+    # 能量，按拟合时历史长度记账，见 docstring
+    "calibration_fit_per_sample": 0.0002,
 }
 
 ROLLBACK_ENERGY = 20.0  # 回滚固定计费（协议第 4 节），另加 rollback_compute

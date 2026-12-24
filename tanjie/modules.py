@@ -538,8 +538,14 @@ class UncertaintyEstimator(Module):
         """在历史 (置信度, 是否正确) 上拟合 Platt 参数。
 
         样本不足/单类时不拟合、保持恒等并明示状态（不虚假
-        校准）；拟合计算按历史长度折算进 uncertainty_decompose
-        既有成本项（不新增常数、不升版常数表，见 README）。
+        校准）；拟合计算按历史长度记入常数表独立项
+        calibration_fit_per_sample（增量 12，升版 v3 表、
+        哈希变更须随协议 v1.4 整表重新冻结）。
+        数据纪律：只读 confidence_history——智能体自身已执行
+        干预的预测-结果对账（agent.py record_outcome 唯一
+        入口）；不读沙盒留出集、探索留出集、封存集/R8、
+        金标准期望或评估方 ECE（防泄漏测试钉住，
+        tests/test_calibration.py）。
         返回 calibration_summary()。
         """
         hist = self.confidence_history
@@ -592,6 +598,10 @@ class UncertaintyEstimator(Module):
             b -= step * db
             if abs(step * da) < 1e-10 and abs(step * db) < 1e-10:
                 break
+        # 拟合扫描成本（增量 12）：Newton 已实际运行，按历史
+        # 长度记入独立常数项；斜率被拒也照常收费（计算已发生，
+        # 不静默免费）。样本不足未运行 Newton 者不收费。
+        self._charge("calibration_fit_per_sample", units=n)
         # 单调性守卫：斜率非正说明数据与置信度语义相悖，
         # 不采纳（保持恒等并明示），不让校准反转置信度序。
         if a <= 0:
@@ -601,8 +611,6 @@ class UncertaintyEstimator(Module):
         self._fitted_at_n = n
         self.calibration_version = self.CALIBRATION_VERSION
         self._calibration_status = "fitted"
-        # 拟合扫描成本：每 100 条历史约一次分解量级（约定折算）
-        self._charge("uncertainty_decompose", units=n / 100.0)
         return self.calibration_summary()
 
     def calibration_summary(self) -> dict:
