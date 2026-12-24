@@ -32,6 +32,10 @@
   scm_update 同量级以下。新增项使配置哈希再变（v2 表哈希
   12dadc48… 作废），须随 v1.4 整表重新冻结，未冻结前同为
   代码层约定。
+- 校准串联应用（增量 22）：温度→Platt 两级变换每预测一次
+  记 uncertainty_decompose 一次（0.02，折算既有项、不新增
+  常数、不改哈希）；两级拟合各按自身历史长度记
+  calibration_fit_per_sample。calibration 关闭恒等不收费。
 """
 from __future__ import annotations
 

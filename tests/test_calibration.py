@@ -27,7 +27,7 @@ class TestPlattCalibration(unittest.TestCase):
         _feed(est, OVERCONFIDENT)
         summary = est.fit_calibration()
         self.assertEqual(summary["calibration_status"], "fitted")
-        self.assertEqual(summary["calibration_version"], "platt-v1")
+        self.assertEqual(summary["calibration_version"], "platt-v2-residual-draft")
         self.assertLess(summary["ece_calibrated_history"],
                         summary["ece_raw_history"])
         # 留出同分布合成数据上同样下降（非仅样本内）
@@ -108,7 +108,7 @@ class TestPlattCalibration(unittest.TestCase):
         self.assertEqual(est.calibrate_confidence(0.95), 0.95)
         for i in range(30):
             est.record_outcome(0.95, i % 2 == 0)
-        self.assertEqual(est.calibration_version, "platt-v1")
+        self.assertEqual(est.calibration_version, "platt-v2-residual-draft")
 
 
 class TestCalibrationArchive(unittest.TestCase):

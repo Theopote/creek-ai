@@ -64,6 +64,10 @@ class SystemConfig:
     # False 为单独消融（Platt 保留），隔离温度贡献。G 的
     # calibration=False 同时关闭两者（基线纯度）。
     temperature_calibration: bool = True
+    # 温度-Platt 串联（增量 22，附录 E.7）：True 默认口径，
+    # Platt 拟合/作用于温度后置信度残差；False 为增量 21
+    # 并行口径消融臂（Platt 原始置信度），只供归因对照。
+    serial_calibration: bool = True
     # 多目标仲裁（增量 13，O1 裁决草案 docs/o1-arbitration-draft.md）：
     # True 为四维需求账本 Pareto 前沿选择（硬约束先行、余量决定
     # 探索幅度）；False 为消融回退标量加权（原 score 口径，硬约束
@@ -479,16 +483,23 @@ class TanjieAgent:
             return finish(new_obs, trace + ["EVALUATE"])
         # 不确定性弃权（审查修复第 6 条）：置信度低于阈值且配额允许；
         # 增量 11 起阈值在校准后空间判定，校准置信度在预测时点
-        # （结果登记前）计算，样本外口径进留档双列。
+        # （结果登记前）计算，样本外口径进留档双列。增量 22
+        # 串联纪律：原始分布→温度→Platt 残差，弃权/登记/ECE
+        # 同一信念链（附录 E.7）；并行消融臂 Platt 走原始置信度。
         dist = proposal.predicted_distribution.displacement_dist
-        confidence = max(dist.values())
-        calibrated_confidence = \
-            self.uncertainty.calibrate_confidence(confidence)
+        chain = self.uncertainty.apply_calibration_chain(
+            dist, serial=self.config.serial_calibration)
+        confidence = chain["raw_confidence"]
+        calibrated_dist = chain["calibrated_dist"]
+        temperature_confidence = chain["temperature_confidence"]
+        calibrated_confidence = chain["calibrated_confidence"]
         calibration_version_at_prediction = \
             self.uncertainty.calibration_version
         proposal.predicted_distribution.calibration_version = \
             calibration_version_at_prediction
-        if self.uncertainty.enabled and self.uncertainty.should_abstain(dist) \
+        if self.uncertainty.enabled \
+                and calibrated_confidence \
+                < self.uncertainty.abstain_threshold \
                 and self._abstention_allowed():
             trace.append("ABSTAIN")
             self._episode_abstentions += 1
@@ -501,18 +512,21 @@ class TanjieAgent:
                            "abstained": True,
                            "abstain_reason": "uncertainty",
                            "abstain_confidence": confidence,
+                           "abstain_temperature_confidence":
+                               temperature_confidence,
                            "abstain_calibrated_confidence":
                                calibrated_confidence,
-                           "abstain_predicted_dist": dist})
+                           "abstain_predicted_dist": dist,
+                           "abstain_calibrated_dist": calibrated_dist})
             return finish(new_obs, trace + ["EVALUATE"])
 
         trace.append("ACT")
         before = {o.id: (o.x, o.y, o.color, o.shape, o.mass, o.held) for o in obs.objects}
-        # 分布温度校准（增量 21）：登记的是校准后分布（智能体
-        # 对外陈述的信念），原始分布留档并作温度拟合历史口径；
+        # 分布温度校准（增量 21）：登记的是串联链温度级输出
+        # 分布（智能体对外陈述的信念，与弃权判定同一链，
+        # 增量 22），原始分布留档并作温度拟合历史口径；
         # 学习计数对账仍走原始分布路径（_learn_from/update_*），
         # 校准不反馈污染计数。γ 未拟合/消融关闭时恒等。
-        calibrated_dist = self.uncertainty.calibrate_distribution(dist)
         registered = dataclasses.replace(
             proposal.predicted_distribution,
             displacement_dist=calibrated_dist)
@@ -564,17 +578,25 @@ class TanjieAgent:
         if learned:
             cat = str(max(-2, min(2, learned["displacement"])))
             correct = max(dist, key=dist.get) == cat
-            self.uncertainty.record_outcome(confidence, correct)
+            # 串联纪律对账（增量 22）：温度拟合吃原始分布，
+            # Platt 拟合吃预测时点 Platt 输入（串联=温度后
+            # 置信度、并行消融=原始置信度），残差不互吃。
+            self.uncertainty.record_outcome(chain["platt_input"],
+                                            correct)
             self.uncertainty.record_distribution_outcome(dist, cat)
             record["outcome"] = {"action_type": proposal.action.type,
                                  "displacement_category": cat,
                                  "predicted_dist": calibrated_dist,
                                  "raw_predicted_dist": dist,
                                  "temperature_gamma":
-                                     self.uncertainty.temperature_gamma,
+                                     chain["temperature_gamma"],
                                  "confidence": confidence,
+                                 "temperature_confidence":
+                                     temperature_confidence,
                                  "calibrated_confidence":
                                      calibrated_confidence,
+                                 "calibration_serial":
+                                     self.config.serial_calibration,
                                  "calibration_version":
                                      calibration_version_at_prediction,
                                  "correct": correct,

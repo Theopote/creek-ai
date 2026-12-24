@@ -573,6 +573,30 @@ class UncertaintyEstimator(Module):
     p^γ 重归一（γ 由自身对账历史在线拟合，见
     calibrate_distribution），原始分布另行留档；学习计数仍
     用原始分布对账，不让校准反馈污染计数。
+
+    温度与 Platt 串联纪律（增量 22，附录草案 E.7）：顺序
+    固定不可交换——原始分布 → 温度校准（分布级）→ 校准后
+    分布的 top-label 置信度 → Platt（标量级）→ 弃权判定/
+    ECE 校准列。两者拟合数据分离、残差不互吃：温度只在
+    distribution_history（原始分布, 实际类别）上以 NLL
+    拟合 γ，吃分布锐度残差；Platt 只在 confidence_history
+    （预测时点温度后置信度, 是否正确）上拟合，吃温度校准
+    后剩下的 top-label 频率残差。Platt 输入恒为温度后
+    置信度（温度未拟合/消融关闭时温度为恒等、输入即原始
+    置信度），绝不以原始置信度训练再作用于温度后置信度
+    ——同一欠/过自信残差会被两级各修一遍、串联后过冲
+    （增量 21 的并行口径正是此风险：Platt 拟合原始置信度、
+    与温度各走一通道，弃权信念与登记信念不一致）。温度
+    拟合不读 Platt 输出，Platt 拟合不读原始分布，两历史
+    同源事件、不同口径。γ 变更后旧 Platt 历史是当时实际
+    面对的温度后置信度流（预测时点口径、样本外），不回算
+    重写；Platt 每 10 条重拟合自适应新流。串联应用每预测
+    一次记 uncertainty_decompose 一次（折算既有项、不升版
+    常数表）；两级拟合各按自身历史长度记
+    calibration_fit_per_sample。消融：temperature 关闭时
+    Platt 输入退化原始置信度（隔离温度）；calibration 关闭
+    两级同关恒等（G 纯度）；serial=False 为增量 21 并行
+    口径消融臂（Platt 拟合/作用原始置信度），只供归因。
     无数据/样本不足/单类结果时不拟合、恒等映射并明示状态，
     不虚假校准。拟合只用预测时点之前的历史（record_outcome
     后按间隔重拟合），校准后置信度为样本外量，ECE 留档
@@ -587,7 +611,10 @@ class UncertaintyEstimator(Module):
     CALIBRATION_MIN_PER_CLASS = 3     # 正/负类各至少此数
     CALIBRATION_REFIT_INTERVAL = 10   # 每新增此数结果重拟合
     CALIBRATION_PRIOR_WEIGHT = 2.0    # 向恒等映射的 L2 先验权重
-    CALIBRATION_VERSION = "platt-v1"
+    # 增量 22 串联纪律：Platt 拟合对象由原始置信度改为温度后
+    # 置信度残差，定义变更升版（旧 platt-v1 结论只对并行口径）
+    CALIBRATION_VERSION = "platt-v2-residual-draft"
+    CALIBRATION_CHAIN = "temperature->platt-residual"
     UNCALIBRATED_VERSION = "uncalibrated-v0"
     # 分布温度校准（增量 21）：γ 界与版本，代码层约定待冻结
     TEMPERATURE_MIN = 0.5
@@ -659,7 +686,9 @@ class UncertaintyEstimator(Module):
         哈希变更须随协议 v1.4 整表重新冻结）。
         数据纪律：只读 confidence_history——智能体自身已执行
         干预的预测-结果对账（agent.py record_outcome 唯一
-        入口）；不读沙盒留出集、探索留出集、封存集/R8、
+        入口），条目为预测时点温度后置信度（增量 22 串联
+        纪律，Platt 只吃温度后残差）；不读原始分布历史、
+        沙盒留出集、探索留出集、封存集/R8、
         金标准期望或评估方 ECE（防泄漏测试钉住，
         tests/test_calibration.py）。
         返回 calibration_summary()。
@@ -759,6 +788,11 @@ class UncertaintyEstimator(Module):
                 else self.UNCALIBRATED_VERSION,
             "temperature_history_n": len(self.distribution_history),
             "temperature_fitted_at_n": self._temperature_fitted_at_n,
+            # 串联纪律留档（增量 22，附录 E.7）：顺序与各自拟合
+            # 口径随状态呈现，改口径可由留档核对
+            "calibration_chain": self.CALIBRATION_CHAIN,
+            "platt_fit_input": "post_temperature_top_confidence",
+            "temperature_fit_input": "raw_distribution_outcome",
         }
         if hist:
             from . import metrics as _metrics
@@ -858,16 +892,52 @@ class UncertaintyEstimator(Module):
                 >= self.CALIBRATION_REFIT_INTERVAL:
             self.fit_temperature()
 
-    def should_abstain(self, dist: dict[str, float]) -> bool:
-        """校准后置信度低于阈值则建议弃权（增量 11 联动）。
+    def apply_calibration_chain(self, dist: dict[str, float],
+                                serial: bool = True) -> dict:
+        """温度→Platt 串联应用（增量 22，附录 E.7 顺序固定）。
 
-        未拟合/消融关闭时校准为恒等，退化为原始置信度判定
+        返回原始/温度后/Platt 后三级置信度与温度后分布。
+        serial=True（默认口径）：Platt 输入为温度后 top
+        置信度，只修温度后残差；serial=False 为增量 21 并行
+        消融臂：Platt 输入原始置信度（登记分布仍温度校准），
+        只供归因对照、不得作默认。应用记账：校准开启时每
+        预测一次记 uncertainty_decompose 一次（两级变换
+        O(类别数) 算术折算既有项，不升版常数表哈希）；
+        calibration 关闭恒等不收费（G 纯度）。
+        """
+        raw_confidence = max(dist.values())
+        calibrated_dist = self.calibrate_distribution(dist)
+        temperature_confidence = max(calibrated_dist.values())
+        platt_input = temperature_confidence if serial \
+            else raw_confidence
+        if self.calibration_enabled:
+            self._charge("uncertainty_decompose")
+        return {
+            "raw_confidence": raw_confidence,
+            "calibrated_dist": calibrated_dist,
+            "temperature_confidence": temperature_confidence,
+            "platt_input": platt_input,
+            "calibrated_confidence":
+                self.calibrate_confidence(platt_input),
+            "serial": serial,
+            "temperature_gamma": self.temperature_gamma,
+            "calibration_version": self.calibration_version,
+        }
+
+    def should_abstain(self, dist: dict[str, float],
+                       serial: bool = True) -> bool:
+        """串联校准后置信度低于阈值则建议弃权（增量 11/22）。
+
+        未拟合/消融关闭时两级恒等，退化为原始置信度判定
         （审查修复第 6 条口径不变）。
         """
-        return self.calibrate_confidence(max(dist.values())) \
-            < self.abstain_threshold
+        chain = self.apply_calibration_chain(dist, serial=serial)
+        return chain["calibrated_confidence"] < self.abstain_threshold
 
     def record_outcome(self, confidence: float, correct: bool) -> None:
+        """登记 Platt 对账（唯一入口）：confidence 须为预测时点
+        Platt 输入口径——串联默认温度后置信度、并行消融臂
+        原始置信度（增量 22）；不得事后以新 γ 回算重写。"""
         self.confidence_history.append((confidence, correct))
         if self.calibration_enabled and \
                 len(self.confidence_history) - self._fitted_at_n \
