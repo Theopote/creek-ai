@@ -45,7 +45,7 @@ flowchart TD
 | 2 | 内在动机与探索 | `IntrinsicMotivation` + `CoverageTracker` | 信息增益+覆盖新颖度+稳态收益的约束优化；Pareto 多目标仲裁 | 真实评分与仲裁；权重为代码层约定待冻结 |
 | 3 | 结构因果模型 | `StructuralCausalModel` | 干预预测、残差、来源标注、隐藏类别后验 | 计数型学习器占位；无一般因果发现（O3） |
 | 4 | 主动干预与实验设计 | `ActiveIntervention` | 候选生成、信息增益/代价比、干预前登记预测 | 真实 |
-| 5 | 结构可塑性 | `StructuralPlasticity` | 诊断→沙盒留出验证→提交/回滚计费 | 诊断启发式占位（O2）；候选结构仅一种条件节点 |
+| 5 | 结构可塑性 | `StructuralPlasticity` | 诊断→沙盒留出验证→提交/回滚计费 | 诊断启发式占位（O2）；候选结构两种（mass 条件/邻居池化回退） |
 | 6 | 情景/语义记忆 | `EpisodicMemory` / `SemanticMemory` | 事件四元组、重放巩固 | 真实骨架；保留策略占位 |
 | 7 | 不确定性与校准 | `UncertaintyEstimator` | epistemic/aleatoric 分解、Platt 校准、弃权 | 分解为近似占位；校准真实（见 [03](03-knowledge-map.md)） |
 | 8 | 评估与回归测试 | `EvaluationHarness` | 结构提交门控、失败留档 | 门控真实；金标准集在 `golden/`（评估方资产） |

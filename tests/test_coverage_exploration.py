@@ -47,7 +47,9 @@ class TestCoverageTracker(unittest.TestCase):
         self.assertTrue(all(x <= y for x, y in zip(distinct, distinct[1:])))
         self.assertEqual(tracker.distinct_covered, 1)
         tracker.record(key_b)
-        self.assertEqual(tracker.distinct_covered, 2)
+        # 增量 18：方向不进覆盖键（学习格对齐），同格异方向同键
+        self.assertEqual(key_a, key_b)
+        self.assertEqual(tracker.distinct_covered, 1)
         self.assertEqual(tracker.total_records, 6)
         # toggle 与 push 方向不同键；可见特征不同不同键
         self.assertNotEqual(
@@ -59,7 +61,7 @@ class TestCoverageTracker(unittest.TestCase):
 class TestCoverageSelectionBias(unittest.TestCase):
     def test_uncovered_preferred_at_equal_info_gain(self):
         """同信息增益同代价：覆盖项使选择偏向未覆盖候选。"""
-        intrinsic = IntrinsicMotivation()  # 默认小权重 0.1
+        intrinsic = IntrinsicMotivation()  # 默认小权重 0.01（增量 18 降权）
         covered = _proposal(novelty=1.0 / math.sqrt(10))  # 已执行 9 次
         uncovered = _proposal(novelty=1.0)
         self.assertGreater(intrinsic.score(uncovered, margin=0.5),
@@ -93,7 +95,8 @@ class TestCoverageSelectionBias(unittest.TestCase):
                                               shape=0, mass=1)])
         scm, unc = StructuralCausalModel(), UncertaintyEstimator()
         tracker = CoverageTracker()
-        # 预登记向东 push 3 次：该候选新颖度应为 1/sqrt(4)=0.5
+        # 预登记 push 3 次：同学习格各方向新颖度均为 1/sqrt(4)=0.5
+        # （增量 18 键对齐学习格，方向不制造新颖度）
         east = CoverageTracker.coverage_key(0, 0, 1, Action("push", 0, (1, 0)))
         for _ in range(3):
             tracker.record(east)
@@ -102,7 +105,7 @@ class TestCoverageSelectionBias(unittest.TestCase):
                   if c.action.type == "push"}
         self.assertAlmostEqual(by_dir[(1, 0)].expected_coverage_novelty, 0.5)
         self.assertEqual(by_dir[(1, 0)].coverage_key, east)
-        self.assertEqual(by_dir[(0, 1)].expected_coverage_novelty, 1.0)
+        self.assertAlmostEqual(by_dir[(0, 1)].expected_coverage_novelty, 0.5)
         # 消融路径（coverage=None）：新颖度恒 0、无覆盖键
         cands_off = ActiveIntervention().candidates(obs, scm, unc)
         self.assertTrue(all(c.expected_coverage_novelty == 0.0

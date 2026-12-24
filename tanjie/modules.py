@@ -126,6 +126,13 @@ class StructuralCausalModel(Module):
     # 质量条件依赖。仍是计数型占位学习器，不夸大为因果发现。
     CONDITIONAL_NODE = "displacement_by_mass"
     CONDITIONAL_MIN_COUNT = 2  # 条件计数达到此数才接管预测，否则回退边际
+    # 池化回退节点（增量 18）：试点证据显示 mass 从不进 R1 谓词
+    # 定义域（any/color/shape/hidden），mass 条件候选结构性无
+    # 改善、沙盒正确拒绝；真正稀疏的是 (color,shape) 12 格。
+    # 池化节点激活后，格计数先验均值改由同色异形+同形异色
+    # 邻居计数经验估计（层级回退），先验总伪计数不变。
+    POOLED_NODE = "displacement_pooled_backoff"
+    PRIOR_TOTAL = 5.5  # dist_from_counts 默认先验伪计数总量
     # 隐藏类别后验（增量 9）：基数与协议 1.1 一致；epsilon 为混杂
     # 似然地板（代码层约定，未经失配校准，正式实验前须冻结或降级）
     HIDDEN_CARDINALITY = 2
@@ -143,6 +150,12 @@ class StructuralCausalModel(Module):
         # 条件位移计数：key=(color, shape, mass)，节点激活后参与预测；
         # 激活前亦影子计数（数据已收集，结构变更是激活条件通路）
         self.conditional_counts: dict[tuple, Counter] = defaultdict(Counter)
+        # 池化影子计数（增量 18）：同色/同形边际，池化节点激活前
+        # 亦收集，激活后作邻居先验来源。
+        self.color_displacement_counts: dict[int, Counter] = \
+            defaultdict(Counter)
+        self.shape_displacement_counts: dict[int, Counter] = \
+            defaultdict(Counter)
         self.active_nodes: set[str] = set()
         # 联动计数：key=color -> [联动发生次数, 总次数]
         self.linkage_counts: dict[int, list[int]] = defaultdict(lambda: [0, 0])
@@ -349,12 +362,45 @@ class StructuralCausalModel(Module):
         return self.hidden_posterior_summary()
 
     @staticmethod
-    def dist_from_counts(counts: Counter) -> dict[str, float]:
-        # Laplace 平滑，先验偏向位移 1 格（无规则时的默认物理）
-        prior = {"-2": 0.5, "-1": 0.5, "0": 1.0, "1": 3.0, "2": 0.5}
+    def dist_from_counts(counts: Counter,
+                         prior_dist: Optional[dict] = None,
+                         prior_total: Optional[float] = None
+                         ) -> dict[str, float]:
+        # Laplace 平滑，先验偏向位移 1 格（无规则时的默认物理）。
+        # prior_dist/prior_total（增量 18）：池化节点以邻居经验
+        # 分布替换先验均值（总量不变）；后验混合两分量各分
+        # 一半先验总量，避免双份先验把混合分布拉回先验、钝化
+        # 学习锐度（试点 C 分布熵高于 G 的来源之一）。
+        if prior_dist is None:
+            prior = {"-2": 0.5, "-1": 0.5, "0": 1.0, "1": 3.0, "2": 0.5}
+            if prior_total is not None:
+                scale = prior_total / sum(prior.values())
+                prior = {c: v * scale for c, v in prior.items()}
+        else:
+            total = (StructuralCausalModel.PRIOR_TOTAL
+                     if prior_total is None else prior_total)
+            prior = {c: total * prior_dist.get(c, 0.0)
+                     for c in DISPLACEMENT_CATEGORIES}
         dist = {c: (counts.get(c, 0) + prior[c]) for c in DISPLACEMENT_CATEGORIES}
         s = sum(dist.values())
         return {k: v / s for k, v in dist.items()}
+
+    def pooled_prior_dist(self, color: int, shape: int) -> dict[str, float]:
+        """邻居池化先验（增量 18）：同色异形 + 同形异色计数。
+
+        本格计数从两侧边际中扣除，不重复使用本格数据冒充先验；
+        邻居为空时退化默认先验。只读影子计数，不收费（预测
+        本身已收 scm_predict）。
+        """
+        cell = self.displacement_counts.get((color, shape), Counter())
+        neighbor: Counter = Counter()
+        for source in (self.color_displacement_counts.get(color, Counter()),
+                       self.shape_displacement_counts.get(shape, Counter())):
+            for cat, n in source.items():
+                neighbor[cat] += n
+        for cat, n in cell.items():
+            neighbor[cat] = max(0.0, neighbor.get(cat, 0) - 2 * n)
+        return self.dist_from_counts(neighbor)
 
     def predict_displacement(self, color: int, shape: int,
                              mass: Optional[int] = None,
@@ -364,9 +410,12 @@ class StructuralCausalModel(Module):
             cond = self.conditional_counts.get((color, shape, mass), Counter())
             if sum(cond.values()) >= self.CONDITIONAL_MIN_COUNT:
                 counts = cond  # 新节点进入预测路径（审查修复第 5 条）
-        dist = self.dist_from_counts(counts)
+        prior_dist = self.pooled_prior_dist(color, shape) \
+            if self.POOLED_NODE in self.active_nodes else None
+        dist = self.dist_from_counts(counts, prior_dist=prior_dist)
         # 后验混合（增量 9）：隐藏条件软计数充足时，按该物体边际
         # 后验混合两类位移分布；不足/消融/未登记回退边际口径。
+        # 两分量各分一半先验总量（增量 18，见 dist_from_counts）。
         if self.hidden_posterior_enabled and obj_id is not None \
                 and mass is not None:
             self.register_hidden_objects([obj_id])
@@ -376,10 +425,13 @@ class StructuralCausalModel(Module):
             if sum(sum(c.values()) for c in soft) \
                     >= self.HIDDEN_MIN_SOFT_COUNT:
                 marginal = self.hidden_marginal(obj_id)
-                dist = {cat: sum(marginal[h]
-                                  * self.dist_from_counts(soft[h])[cat]
-                                  for h in range(self.HIDDEN_CARDINALITY))
-                        for cat in DISPLACEMENT_CATEGORIES}
+                dist = {cat: sum(
+                    marginal[h] * self.dist_from_counts(
+                        soft[h], prior_dist=prior_dist,
+                        prior_total=self.PRIOR_TOTAL
+                        / self.HIDDEN_CARDINALITY)[cat]
+                    for h in range(self.HIDDEN_CARDINALITY))
+                    for cat in DISPLACEMENT_CATEGORIES}
         self._charge("scm_predict")
         return dist
 
@@ -450,6 +502,8 @@ class StructuralCausalModel(Module):
                 obj_id, color, displacement=displacement,
                 linkage_observations=linkage_observations)
         self.displacement_counts[(color, shape)][cat] += 1
+        self.color_displacement_counts[color][cat] += 1
+        self.shape_displacement_counts[shape][cat] += 1
         if mass is not None:
             self.conditional_counts[(color, shape, mass)][cat] += 1
             if obj_id is not None and self.hidden_posterior_enabled:
@@ -716,7 +770,7 @@ class CoverageTracker(Module):
     灵感来源 ntps-proto M5「覆盖是杠杆」（见 docs/inspiration-ntps.md）：
     在其设定下，主动扩大已探索状态空间覆盖比随机/纯分歧信号更能
     杠杆化规律发现。本框架对应物：对每个候选干预计算其
-    状态-动作键（可见特征 color/shape/mass + 动作类型 + 方向）
+    状态-动作键（学习格 color/shape + 动作类型，增量 18 对齐）
     的历史执行计数，新颖度 novelty = 1/sqrt(1+count) ∈ (0,1]，
     未覆盖为 1、重复执行单调衰减；新颖度与预期信息增益并列进入
     内在动机评分（IntrinsicMotivation.W_COVERAGE，默认小权重）。
@@ -739,8 +793,16 @@ class CoverageTracker(Module):
     @staticmethod
     def coverage_key(color: int, shape: int, mass: int,
                      action: Action) -> tuple:
-        """状态-动作覆盖键：可见特征 + 动作类型 + 方向（toggle 无方向）。"""
-        return (color, shape, mass, action.type, action.direction)
+        """覆盖键 = 学习器充分统计格（color, shape, 动作类型）。
+
+        增量 18 机制修正（试点诊断）：旧键含 mass+方向共 180 键，
+        而位移/toggle 计数只按 (color,shape) 学习——180 次「首次
+        覆盖」中 156 次学习格早已采样、108 次纯方向新颖，新颖度
+        与信息增益相关仅 0.31，覆盖在买无信息新颖度。方向不改变
+        位移量级分布、mass 不进 R1 谓词定义域，均不进键；mass
+        参数保留签名兼容，键中以 0/None 占位保持元组形状。
+        """
+        return (color, shape, 0, action.type, None)
 
     def count(self, key: tuple) -> int:
         return self.counts.get(key, 0)
@@ -866,14 +928,19 @@ class IntrinsicMotivation(Module):
        固定汇率能让被全面压过的候选靠权重翻盘。
     3. 仅在非支配前沿内做状态依赖偏好：探索幅度
        a = clamp(余量 / MARGIN_FULL, 0, 1)，余粮足（a→1）偏
-       信息增益+覆盖，余粮紧（a→0）偏稳态收益+低代价；前沿内
-       目标先按前沿极差归一化再插值。诚实标注：前沿内选择仍
-       含价值判断（插值系数为代码层约定），Pareto 不消除仲裁，
-       只把仲裁压缩到不可比集合内、使汇率随自身状态变化且
-       全程进账本可复算；系数冻结前须经协议修订（草案待裁决）。
-    消融 pareto_arbitration=False 回退标量加权（score 原口径：
+       信息增益+覆盖，余粮紧（a→0）偏稳态收益+低代价。
+       增量 18 转向：偏好改绝对尺度（信息增益 nats +
+       w_coverage·新颖度），废弃前沿极差归一化——试点诊断
+       显示归一化把微小信息增益差放大到满格、覆盖份额 0.35
+       远超名义权重 0.1 的实际影响，且 w_coverage 在 Pareto
+       模式原为惰性参数；权重扫描（含 0，计入调参预算）后
+       w_coverage 默认 0.01 且两模式同生效。诚实标注：前沿内
+       选择仍含价值判断，Pareto 不消除仲裁，只把仲裁压缩到
+       不可比集合内、使汇率随自身状态变化且全程进账本可
+       复算；系数冻结前须经协议修订（草案待裁决）。
+    消融 pareto_arbitration=False 回退标量加权（score 口径：
     W_INFO*信息增益 + W_COVERAGE*覆盖新颖度 + W_HOMEOSTASIS*余量
-    - W_COST*代价，增量 7 覆盖项默认小权重 0.1）；硬约束先行
+    - W_COST*代价）；硬约束先行
     在消融模式同样生效（先过滤再取标量最大），与增量 13 前
     「先选后查、选中不可行则整步弃权」的差异在草案中留痕。
     仲裁计算（账本/排序/偏好）折算进既有 intrinsic_score
@@ -883,15 +950,17 @@ class IntrinsicMotivation(Module):
 
     name = "intrinsic_motivation"
     W_INFO = 1.0
-    W_COVERAGE = 0.1  # 覆盖新颖度默认小权重（增量 7，代码层约定）
+    # 覆盖权重（增量 18 扫描后降权）：旧 0.1 相对信息增益量级
+    # （均值约 0.12 nats）过大，标量扫描 w=0/0.01/0.03/0.1
+    # 干预关 Brier 单调变差；默认 0.01，覆盖贡献仍未证实
+    # （见 docs/pilot-2026-12-24c.md 记账），不预设有效。
+    W_COVERAGE = 0.01
     W_HOMEOSTASIS = 0.1  # 标量消融模式临时权重（O1 草案待冻结）
     W_COST = 0.01
     # O1 草案数值约定（代码层约定，非测量，待冻结裁决）：
     MARGIN_FULL = 0.5          # 余量达此值探索幅度饱和为 1
     HOMEOSTATIC_GAIN_RATE = 0.10  # 信息增益→预测稳定性预期改善率
-    EXPLORE_INFO_SHARE = 0.65     # 探索偏好内信息增益占比（余为覆盖）
-    CONSERVE_HOMEO_SHARE = 0.65   # 保守偏好内稳态收益占比（余为低代价）
-    ARBITRATION_VERSION = "pareto-v1-draft"
+    ARBITRATION_VERSION = "pareto-v2-absolute-preference-draft"
 
     def __init__(self, enabled: bool = True,
                  w_info: float = W_INFO,
@@ -995,30 +1064,19 @@ class IntrinsicMotivation(Module):
         return min(1.0, max(0.0, margin / self.MARGIN_FULL))
 
     def _front_preference(self, vector: ObjectiveVector,
-                          front_vectors: list[ObjectiveVector],
                           amplitude: float) -> float:
-        """前沿内状态依赖偏好（归一化后按探索幅度插值）。
+        """前沿内状态依赖偏好（绝对尺度，增量 18 转向）。
 
-        归一化用前沿自身极差（只在不可比集合内比较，不引入
-        外部汇率）；某维前沿内无差异时该维归一值取 0.5 中性，
-        不虚构区分。系数为代码层约定（O1 草案待冻结）。
+        explore = 信息增益(nats) + w_coverage·覆盖新颖度；
+        conserve = 稳态收益 − w_cost·代价；按探索幅度插值。
+        废弃前沿极差归一化：试点诊断显示归一化把微小增益差
+        放大满格、覆盖实际份额远超名义权重（见类注释）。
+        w_coverage 两模式同生效，不再是 Pareto 惰性参数。
         """
-        def norm(value: float, values: list[float]) -> float:
-            lo, hi = min(values), max(values)
-            return 0.5 if hi == lo else (value - lo) / (hi - lo)
-
-        explore = (self.EXPLORE_INFO_SHARE * norm(
-                       vector.information_gain,
-                       [v.information_gain for v in front_vectors])
-                   + (1.0 - self.EXPLORE_INFO_SHARE) * norm(
-                       vector.coverage_novelty,
-                       [v.coverage_novelty for v in front_vectors]))
-        conserve = (self.CONSERVE_HOMEO_SHARE * norm(
-                        vector.homeostatic_benefit,
-                        [v.homeostatic_benefit for v in front_vectors])
-                    + (1.0 - self.CONSERVE_HOMEO_SHARE) * (
-                        1.0 - norm(vector.cost,
-                                   [v.cost for v in front_vectors])))
+        explore = (self.w_info * vector.information_gain
+                   + self.w_coverage * vector.coverage_novelty)
+        conserve = (vector.homeostatic_benefit
+                    - self.w_cost * vector.cost)
         return amplitude * explore + (1.0 - amplitude) * conserve
 
     def select(self, candidates: list[InterventionProposal], homeo: dict,
@@ -1038,16 +1096,17 @@ class IntrinsicMotivation(Module):
         margin = float(homeo.get("margin", 0.0))
         amplitude = self.exploration_amplitude(margin)
         mode = "pareto" if self.pareto_arbitration else "scalar"
-        # 权重记账（增量 14）：实际所用参数随账本留档。注意
-        # pareto 模式下 scalar_weights 不参与选择（覆盖维用
-        # 原始新颖度、w_coverage 不缩放），记账时如实呈现，
-        # 归因/调参维度计数须区分生效与惰性参数（附录 F.4）。
+        # 权重记账（增量 14，18 修订）：实际所用参数随账本留档。
+        # 增量 18 起 w_coverage 在 pareto 前沿偏好中生效，
+        # 不再是惰性参数；w_homeostasis 仅标量模式生效，
+        # 记账时以 preference_formula 明示口径（附录 F.4）。
         parameters = {
             "arbitration_version": self.ARBITRATION_VERSION,
             "margin_full": self.MARGIN_FULL,
             "homeostatic_gain_rate": self.HOMEOSTATIC_GAIN_RATE,
-            "explore_info_share": self.EXPLORE_INFO_SHARE,
-            "conserve_homeo_share": self.CONSERVE_HOMEO_SHARE,
+            "preference_formula": (
+                "a*(w_info*ig+w_coverage*novelty)"
+                "+(1-a)*(homeostatic_benefit-w_cost*cost)"),
             "scalar_weights": {"w_info": self.w_info,
                                "w_coverage": self.w_coverage,
                                "w_homeostasis": self.w_homeostasis,
@@ -1114,11 +1173,9 @@ class IntrinsicMotivation(Module):
                 ledger[i]["dominated_by_count"] = sum(
                     1 for v in feasible_vectors if v.dominates(vectors[i]))
         front_idx = [feasible_idx[pos] for pos in fronts[0]]
-        front_vectors = [vectors[i] for i in front_idx]
         best_i, best_key = None, None
         for i in front_idx:
-            preference = self._front_preference(
-                vectors[i], front_vectors, amplitude)
+            preference = self._front_preference(vectors[i], amplitude)
             ledger[i]["front_preference"] = preference
             # 确定性决胜：偏好→信息增益→覆盖→稳态收益→低代价→
             # 输入序靠前；全等候选选先出现者，不随机。
@@ -1225,10 +1282,14 @@ class StructuralPlasticity(Module):
 
     审查修复第 5 条：沙盒验证改为真实留出验证——用情景记忆事件
     （可见特征 color/shape/mass + 位移结果）确定性划分训练/留出，
-    比较加条件节点前后的留出集预测 log loss，改善超过边际才通过；
-    不改善则拒绝提交并回滚收费。提交后节点进入 SCM 预测路径
-    （StructuralCausalModel.CONDITIONAL_NODE）。
-    诚实标注：候选结构仅一种条件节点、诊断后验仍启发式占位。
+    比较加候选节点前后的留出集预测 log loss，改善超过边际才通过；
+    不改善则拒绝提交并回滚收费。提交后节点进入 SCM 预测路径。
+    增量 18：候选扩为两种（mass 条件节点 + 邻居池化回退节点，
+    沙盒同场比较取最优、改善逐候选留档，多重比较如实标注）；
+    沙盒事件只用 push（toggle 即时位移污染位移模型，试点
+    情景事件约 1/3 为 toggle）；触发阈值按残差分布证据下调
+    （诊断门非提交门，沙盒边际 0.02 不动、不为过而降门）。
+    诚实标注：候选结构仅两种、诊断后验仍启发式占位。
     TODO(O2): 残差归因可辨识性未证明（规格 9.7）；判别性干预未真正
     执行区分五类来源。
 
@@ -1252,23 +1313,30 @@ class StructuralPlasticity(Module):
         "判定依据，结构提交仍只认沙盒留出验证。")
 
     name = "structural_plasticity"
-    RESIDUAL_THRESHOLD = 1.5
+    # 触发阈值（增量 18 证据驱动）：旧 1.5 要求近 5 残差均值
+    # 对应预测概率约 e^-1.5=0.22，试点残差均值 0.49、p90 0.76，
+    # 触发结构性稀少（全程 11 次）；0.85 仍高于 p90、只在持续
+    # 失配时触发。触发只是诊断门，提交仍认沙盒边际 0.02。
+    RESIDUAL_THRESHOLD = 0.85
     PERSISTENCE = 5
     MIN_TRAIN_EVENTS = 10
     MIN_HOLDOUT_EVENTS = 5
     IMPROVEMENT_MARGIN = 0.02  # 留出 log loss 每事件至少改善（nats）
-    ATTEMPT_COOLDOWN_STEPS = 20  # 两次结构尝试最小步间隔，防反复收费
+    # 冷却按残差条数计（增量 18）：旧按回合内 step 计，跨回合
+    # step 重置会误 block 新回合早期诊断。
+    ATTEMPT_COOLDOWN_RESIDUALS = 20
 
     def __init__(self, enabled: bool = True):
         super().__init__(enabled)
         self.versions: list[dict] = []
         self.rollback_count = 0
         self.rollback_energy = 0.0
-        self._last_attempt_step: Optional[int] = None
+        self._last_attempt_residual_n: Optional[int] = None
 
     def diagnose(self, scm: StructuralCausalModel, step: int) -> Optional[AttributionDiagnosis]:
-        if self._last_attempt_step is not None and \
-                step - self._last_attempt_step < self.ATTEMPT_COOLDOWN_STEPS:
+        if self._last_attempt_residual_n is not None and \
+                len(scm.residual_history) - self._last_attempt_residual_n \
+                < self.ATTEMPT_COOLDOWN_RESIDUALS:
             return None
         recent = scm.residual_history[-self.PERSISTENCE:]
         if len(recent) < self.PERSISTENCE or sum(recent) / len(recent) < self.RESIDUAL_THRESHOLD:
@@ -1288,26 +1356,54 @@ class StructuralPlasticity(Module):
 
     @staticmethod
     def _split_events(events: list[dict]) -> tuple[list[dict], list[dict]]:
-        """确定性划分：每 3 个事件第 3 个进留出集，其余训练。"""
+        """确定性划分：每 3 个事件第 3 个进留出集，其余训练。
+
+        只用 push 事件（增量 18）：toggle 即时位移多为 0，混入
+        会污染位移条件/池化模型；无 action 字段的构造事件
+        （单元测试 stated case）按 push 口径保留。
+        """
         usable = [e for e in events
-                  if {"color", "shape", "mass", "outcome"} <= set(e)]
+                  if {"color", "shape", "mass", "outcome"} <= set(e)
+                  and e.get("action", {}).get("type", "push") == "push"]
         train = [e for i, e in enumerate(usable) if i % 3 != 2]
         holdout = [e for i, e in enumerate(usable) if i % 3 == 2]
         return train, holdout
 
     @staticmethod
     def _holdout_log_loss(train: list[dict], holdout: list[dict],
-                          conditional: bool) -> float:
-        counts: dict[tuple, Counter] = defaultdict(Counter)
+                          mode: str = "marginal") -> float:
+        """留出 log loss：marginal 格计数 / conditional 按 mass
+        分格 / pooled 格计数+邻居经验先验（增量 18）。"""
+        cell: dict[tuple, Counter] = defaultdict(Counter)
+        cond: dict[tuple, Counter] = defaultdict(Counter)
+        by_color: dict[int, Counter] = defaultdict(Counter)
+        by_shape: dict[int, Counter] = defaultdict(Counter)
         for e in train:
-            key = (e["color"], e["shape"], e["mass"]) if conditional \
-                else (e["color"], e["shape"])
-            counts[key][str(e["outcome"])] += 1
+            cat = str(e["outcome"])
+            cell[(e["color"], e["shape"])][cat] += 1
+            cond[(e["color"], e["shape"], e["mass"])][cat] += 1
+            by_color[e["color"]][cat] += 1
+            by_shape[e["shape"]][cat] += 1
         total = 0.0
         for e in holdout:
-            key = (e["color"], e["shape"], e["mass"]) if conditional \
-                else (e["color"], e["shape"])
-            dist = StructuralCausalModel.dist_from_counts(counts.get(key, Counter()))
+            if mode == "conditional":
+                dist = StructuralCausalModel.dist_from_counts(
+                    cond.get((e["color"], e["shape"], e["mass"]), Counter()))
+            elif mode == "pooled":
+                cell_counts = cell.get((e["color"], e["shape"]), Counter())
+                neighbor: Counter = Counter()
+                for source in (by_color.get(e["color"], Counter()),
+                               by_shape.get(e["shape"], Counter())):
+                    for cat, n in source.items():
+                        neighbor[cat] += n
+                for cat, n in cell_counts.items():
+                    neighbor[cat] = max(0.0, neighbor.get(cat, 0) - 2 * n)
+                prior = StructuralCausalModel.dist_from_counts(neighbor)
+                dist = StructuralCausalModel.dist_from_counts(
+                    cell_counts, prior_dist=prior)
+            else:
+                dist = StructuralCausalModel.dist_from_counts(
+                    cell.get((e["color"], e["shape"]), Counter()))
             total += -math.log(max(dist.get(str(e["outcome"]), 1e-9), 1e-9))
         return total / len(holdout) if holdout else float("nan")
 
@@ -1316,18 +1412,24 @@ class StructuralPlasticity(Module):
                              episodic_events: list[dict]) -> StructuralChangeProposal:
         """候选结构沙盒留出验证（审查修复第 5 条，替代残差折扣占位）。
 
-        候选 = 激活 displacement_by_mass 条件节点。训练集建边际/条件
-        计数，留出集比较预测 log loss；改善 > 边际才 passed。
-        数据不足/节点已激活时 passed=False 并注明 reason（不收费回滚，
-        由智能体按 reason 区分）。
+        候选两种（增量 18）：mass 条件节点与邻居池化回退节点，
+        同场与边际基线比较、取改善最优者；改善 > 边际才 passed，
+        逐候选改善留档（双候选多重比较如实标注，边际未因此
+        放宽）。数据不足/候选全已激活时 passed=False 并注明
+        reason（不收费回滚，由智能体按 reason 区分）。
         """
-        self._last_attempt_step = diagnosis.timestamp
-        node = StructuralCausalModel.CONDITIONAL_NODE
+        self._last_attempt_residual_n = len(scm.residual_history)
+        candidates = [
+            (StructuralCausalModel.CONDITIONAL_NODE, "conditional"),
+            (StructuralCausalModel.POOLED_NODE, "pooled"),
+        ]
+        candidates = [(n, m) for n, m in candidates
+                      if n not in scm.active_nodes]
         proposal = StructuralChangeProposal(
-            diff={"add_nodes": [node], "add_edges": [[node, "position"]]},
+            diff={"add_nodes": [], "add_edges": []},
             justification=f"diagnosis:{diagnosis.conclusion}",
             timestamp=diagnosis.timestamp)
-        if node in scm.active_nodes:
+        if not candidates:
             proposal.sandbox_validation_result = {
                 "passed": False, "reason": "already_active"}
             return proposal
@@ -1339,13 +1441,26 @@ class StructuralPlasticity(Module):
                 "train_n": len(train), "holdout_n": len(holdout)}
             return proposal
         self._charge("sandbox_validate")
-        baseline = self._holdout_log_loss(train, holdout, conditional=False)
-        candidate = self._holdout_log_loss(train, holdout, conditional=True)
-        improvement = baseline - candidate
+        baseline = self._holdout_log_loss(train, holdout, mode="marginal")
+        improvements = {}
+        losses = {}
+        for node, mode in candidates:
+            losses[node] = self._holdout_log_loss(train, holdout, mode=mode)
+            improvements[node] = baseline - losses[node]
+        node = max(improvements, key=improvements.get)
+        candidate = losses[node]
+        improvement = improvements[node]
         passed = improvement > self.IMPROVEMENT_MARGIN
+        proposal.diff = {"add_nodes": [node],
+                         "add_edges": [[node, "position"]]}
         proposal.sandbox_validation_result = {
             "passed": passed,
             "reason": "holdout_improvement" if passed else "no_holdout_improvement",
+            "candidate_node": node,
+            "candidate_improvements": improvements,
+            "multiple_candidate_note": (
+                "双候选同场取最优，多重比较未校正；边际保持 "
+                "0.02 不放宽，正式判定须校准（O2/M6c）。"),
             "baseline_log_loss": baseline,
             "candidate_log_loss": candidate,
             "improvement_per_event": improvement,
@@ -1360,7 +1475,7 @@ class StructuralPlasticity(Module):
                 "相对嵌套零模型的表观改善可能误报（ntps-proto M6c），"
                 "正式判定前须校准阈值。"),
             "train_n": len(train), "holdout_n": len(holdout)}
-        if passed:
+        if passed and node == StructuralCausalModel.CONDITIONAL_NODE:
             # 提交时用全部事件种子条件计数（训练+留出均为智能体可见数据）
             seed_counts: dict[tuple, Counter] = defaultdict(Counter)
             for e in train + holdout:
@@ -1384,7 +1499,8 @@ class StructuralPlasticity(Module):
                 scm.conditional_counts[key][cat] = max(
                     scm.conditional_counts[key][cat], n)
         scm.version += 1
-        scm.provenance[StructuralCausalModel.CONDITIONAL_NODE] = "self_verified"
+        for node in proposal.diff.get("add_nodes", []):
+            scm.provenance[node] = "self_verified"
         return True
 
     def rollback(self, scm: StructuralCausalModel) -> float:

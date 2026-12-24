@@ -41,7 +41,9 @@ class SystemConfig:
     # 与信息增益并列评分；False 为消融关闭（新颖度恒 0、权重 0）。
     # G 贪心/E 随机路径不读覆盖项，基线口径不变。
     coverage_exploration: bool = True
-    coverage_weight: float = 0.1  # 默认小权重，代码层约定
+    # 默认权重 0.01（增量 18 扫描含 0 后降权，计入调参预算；
+    # 两仲裁模式同生效，覆盖贡献仍未证实，见 pilot-2026-12-24c）
+    coverage_weight: float = 0.01
     # 隐藏类别后验（增量 9，ntps-proto M6 剖面思想）：SCM 维护
     # 联动模式×锚点模式×隐藏赋值联合后验，干预预测后验混合；
     # False 为消融关闭（后验恒均匀、预测退化边际口径）。

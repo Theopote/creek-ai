@@ -110,8 +110,12 @@ def _heldout_ll(agent: TanjieAgent, env: GridWorldEnv) -> float:
                     if cond and sum(cond.values()) >= \
                             StructuralCausalModel.CONDITIONAL_MIN_COUNT:
                         counts = cond
+                prior_dist = scm.pooled_prior_dist(color, shape) \
+                    if StructuralCausalModel.POOLED_NODE in scm.active_nodes \
+                    else None
                 dist = StructuralCausalModel.dist_from_counts(
-                    counts if counts is not None else _empty_counter())
+                    counts if counts is not None else _empty_counter(),
+                    prior_dist=prior_dist)
                 for hidden in (0, 1):
                     probe = SimpleNamespace(color=color, shape=shape,
                                             mass=mass, hidden=hidden)

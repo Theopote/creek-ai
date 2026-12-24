@@ -391,14 +391,14 @@ class TestTieBreakDeterminism(unittest.TestCase):
     def test_exact_tie_secondary_key_order_independent(self):
         """偏好精确并列时由信息增益决胜，与输入序无关。
 
-        用等分偏好系数构造精确并列（生产系数 0.65 下并列点
-        不落在简单数值上，此处只验决胜序机制本身）。
+        用 w_coverage=1 构造精确并列（增量 18 绝对尺度偏好：
+        信息 2+覆盖 0 与信息 0+覆盖 2·1 等分；此处只验决胜序）。
         """
         explorer = _proposal(0, info=2.0, novelty=0.0, cost=3.0)
         coverer = _proposal(1, info=0.0, novelty=2.0, cost=3.0)
         for order in ([explorer, coverer], [coverer, explorer]):
             intrinsic = IntrinsicMotivation()
-            intrinsic.EXPLORE_INFO_SHARE = 0.5
+            intrinsic.w_coverage = 1.0
             decision = intrinsic.select(order, _homeo(margin=0.95))
             prefs = [e["front_preference"] for e in decision.ledger]
             self.assertEqual(prefs[0], prefs[1])  # 精确并列
@@ -436,7 +436,7 @@ class TestTieBreakDeterminism(unittest.TestCase):
         # 标量分精确并列但目标不同：消融模式无次级决胜键，
         # 输入序靠前者胜（与 Pareto 次级键的差异明示，附录 F.4）
         a = _proposal(10, info=1.0, novelty=0.0, cost=2.0)
-        b = _proposal(11, info=0.9, novelty=1.0, cost=2.0)
+        b = _proposal(11, info=0.99, novelty=1.0, cost=2.0)  # w=0.01 等分
         for order, winner in (([a, b], a), ([b, a], b)):
             decision = IntrinsicMotivation(
                 pareto_arbitration=False).select(order, _homeo())
@@ -457,10 +457,7 @@ class TestTieBreakDeterminism(unittest.TestCase):
                          IntrinsicMotivation.MARGIN_FULL)
         self.assertEqual(params["homeostatic_gain_rate"],
                          IntrinsicMotivation.HOMEOSTATIC_GAIN_RATE)
-        self.assertEqual(params["explore_info_share"],
-                         IntrinsicMotivation.EXPLORE_INFO_SHARE)
-        self.assertEqual(params["conserve_homeo_share"],
-                         IntrinsicMotivation.CONSERVE_HOMEO_SHARE)
+        self.assertIn("w_coverage*novelty", params["preference_formula"])
         self.assertEqual(params["scalar_weights"],
                          {"w_info": 1.0, "w_coverage": 0.25,
                           "w_homeostasis": 0.1, "w_cost": 0.01})
@@ -468,7 +465,7 @@ class TestTieBreakDeterminism(unittest.TestCase):
         scalar = IntrinsicMotivation(pareto_arbitration=False).select(
             self._candidates(), _homeo(), feasible=self._feasible)
         self.assertEqual(scalar.to_dict()["parameters"], params | {
-            "scalar_weights": {"w_info": 1.0, "w_coverage": 0.1,
+            "scalar_weights": {"w_info": 1.0, "w_coverage": 0.01,
                                "w_homeostasis": 0.1, "w_cost": 0.01}})
 
 

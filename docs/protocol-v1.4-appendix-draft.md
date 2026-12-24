@@ -301,13 +301,15 @@ record["arbitration"]，不进第 7 节判定输入。仲裁计算折算
 
 ### F.3 偏好权重与决胜确定性
 
-- 前沿内归一化用前沿自身极差（不引入外部汇率），某维
-  前沿内无差异取 0.5 中性。偏好 =
-  a·(0.65·归一信息增益 + 0.35·归一覆盖新颖度)
-  + (1−a)·(0.65·归一稳态收益 + 0.35·(1−归一成本))；
-  系数 EXPLORE_INFO_SHARE=0.65、CONSERVE_HOMEO_SHARE=0.65
-  （余项 0.35 由 1−系数导出，非独立参数），代码层约定
-  未经校准，冻结时确认或改值留痕。Pareto 不消除仲裁：
+- 前沿内偏好为绝对尺度（增量 18 转向，arbitration_version
+  pareto-v2-absolute-preference-draft）：偏好 =
+  a·(w_info·信息增益[nats] + w_coverage·覆盖新颖度)
+  + (1−a)·(稳态收益 − w_cost·成本)，w_coverage 默认 0.01
+  （权重扫描含 0 后降权，扫描计入调参预算，见
+  pilot-2026-12-24c.md）。旧前沿极差归一化+0.65/0.35
+  份额口径作废：试点诊断显示归一化放大微小增益差、覆盖
+  实际份额远超名义权重。覆盖键同步对齐学习格
+  (color,shape,动作类型)，方向/mass 不进键。Pareto 不消除仲裁：
   前沿内仍含价值判断，候选同质时前沿可很大、偏好实际
   承担主要区分，正式分析须报告前沿大小分布，不得夸大
   为「仲裁已被前沿解决」。
@@ -332,25 +334,23 @@ record["arbitration"]，不进第 7 节判定输入。仲裁计算折算
   回退标量加权 score = 1.0·信息增益 + w_coverage·覆盖
   新颖度 + 0.1·余量 − 0.01·代价（W_INFO=1.0、
   W_HOMEOSTASIS=0.1、W_COST=0.01 代码层约定；w_coverage
-  由 SystemConfig.coverage_weight 给出、默认 0.1，覆盖
-  消融关闭时强制 0 且新颖度恒 0）。硬约束过滤在消融
+  由 SystemConfig.coverage_weight 给出、默认 0.01（增量 18
+  扫描降权），覆盖消融关闭时强制 0 且新颖度恒 0）。硬约束过滤在消融
   模式仍先行（与增量 13 前先选后查的差异留痕，消融
   比较须注明）。标量分精确并列时无次级决胜键、输入序
   靠前者胜（增量 14 测试钉住，与 Pareto 次级键的差异
   明示）。
-- 惰性参数明示：pareto 模式下 scalar_weights 不参与
-  选择（覆盖维用原始新颖度，w_coverage 不缩放该维）；
-  coverage_weight 在 pareto 模式改值不改变行为。记账与
-  调参维度计数须区分生效/惰性：惰性参数的取值变化不
-  构成新的搜索维度，也不得以其「调过」宣称仲裁已调参；
-  反之 scalar 消融臂中四权重全生效。W_INFO/W_HOMEOSTASIS/
+- 生效参数明示（增量 18 修订）：w_coverage 在 pareto
+  前沿偏好与标量评分中同生效，不再是惰性参数；其取值
+  变化构成搜索维度、按 F.5 记账。w_homeostasis 仅标量
+  模式生效，pareto 模式下为惰性，记账须区分。W_INFO/W_HOMEOSTASIS/
   W_COST 目前只有模块构造参数、未进 SystemConfig，冻结
   时裁决固定为常数或升为配置项；未升配置前改其值即改
   代码，须按 F.5 记账并在留档参数中呈现（下条）。
 - 权重记账字段：每次仲裁 parameters 进步记录，含
-  arbitration_version（现 pareto-v1-draft）、margin_full、
-  homeostatic_gain_rate、explore_info_share、
-  conserve_homeo_share、scalar_weights 四项实际值
+  arbitration_version（现 pareto-v2-absolute-preference-draft）、
+  margin_full、homeostatic_gain_rate、preference_formula、
+  scalar_weights 四项实际值
   （增量 14 落地，两模式同记）。冻结时
   arbitration_version 升为冻结版标识；此后任一参数值或
   定义变更须升版，旧留档按其所记版本与参数复算，不
