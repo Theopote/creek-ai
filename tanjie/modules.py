@@ -1821,14 +1821,21 @@ class StructuralPlasticity(Module):
             scm.provenance[node] = "self_verified"
         return True
 
-    def rollback(self, scm: StructuralCausalModel) -> float:
+    def rollback(self, scm: StructuralCausalModel,
+                 restore_committed: bool = False) -> float:
         """回滚计费：固定 20 能量 + 回滚计算（协议第 4 节、costs.py）。
 
-        沙盒拒绝/门控拒绝均收费（审查修复第 4/5 条）：无历史版本时
-        不恢复快照，但费用照收。返回总能量代价（固定+计算），
+        沙盒拒绝/门控拒绝均收费（审查修复第 4/5 条），但**不恢复
+        快照**（增量 23 缺陷修复）：被拒候选从未暂定应用，旧实现
+        无条件 restore(versions.pop()) 会把上一次已提交结构一并
+        撤销，形成提交→拒绝→撤销→重提交循环（试点 h 诊断：
+        pooled 提交后 conditional 尝试被拒即撤销 pooled，seed2
+        变天关末 active_nodes 为空），结构贡献被自身回滚吃掉。
+        只有显式 restore_committed=True（已提交结构事后判定有害
+        的真回滚）才恢复提交前快照。返回总能量代价（固定+计算），
         智能体经窄接口记入总账 rollback 分类。
         """
-        if self.versions:
+        if restore_committed and self.versions:
             scm.restore(self.versions.pop())
         self.rollback_count += 1
         compute = self._charge("rollback_compute")
