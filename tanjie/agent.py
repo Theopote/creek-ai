@@ -42,6 +42,12 @@ class SystemConfig:
     # G 贪心/E 随机路径不读覆盖项，基线口径不变。
     coverage_exploration: bool = True
     coverage_weight: float = 0.1  # 默认小权重，代码层约定
+    # 隐藏类别后验（增量 9，ntps-proto M6 剖面思想）：SCM 维护
+    # 联动模式×锚点模式×隐藏赋值联合后验，干预预测后验混合；
+    # False 为消融关闭（后验恒均匀、预测退化边际口径）。
+    # G 启发式基线关闭（基线纯度，systems.py）；F 拓扑冻结但
+    # 后验属参数/状态更新，保留。
+    hidden_posterior: bool = True
     pretrain_samples: int = 0       # B-vis：10000（协议第 3 节），冒烟可调小
     frozen_topology: bool = False
     placeholder: bool = False       # B-oracle 仅参照占位
@@ -61,7 +67,8 @@ class TanjieAgent:
             if config.coverage_exploration else 0.0)
         self.coverage = M.CoverageTracker(
             enabled=config.coverage_exploration)
-        self.scm = M.StructuralCausalModel()
+        self.scm = M.StructuralCausalModel(
+            hidden_posterior_enabled=config.hidden_posterior)
         self.intervention = M.ActiveIntervention()
         self.plasticity = M.StructuralPlasticity(
             enabled=config.structural_plasticity and not config.frozen_topology)
@@ -78,9 +85,15 @@ class TanjieAgent:
         self._episode_abstentions = 0
 
     def begin_episode(self, stage: str = "", max_steps: int = 200) -> None:
-        """回合开始重置弃权配额计数（运行器每回合调用）。"""
+        """回合开始重置弃权配额计数（运行器每回合调用）。
+
+        隐藏后验剖面同步重置：物体 id 与隐藏类别每回合重抽，
+        跨回合沿用旧剖面等于把上一回合的身份安到新物体上；
+        隐藏条件软计数保留（学习状态，见 modules SCM 注释）。
+        """
         self._episode_steps = 0
         self._episode_abstentions = 0
+        self.scm.reset_hidden_posterior()
 
     # ---------- 计算能耗会计（审查修复第 4 条） ----------
     def _modules(self) -> list:
@@ -117,21 +130,25 @@ class TanjieAgent:
         for i in range(n):
             env = env_factory()
             obs = env.reset(seed=100000 + i, rule_set_id=f"pretrain-{i}")
+            # 每样本新物体/新隐藏类别：后验剖面重置，软计数保留
+            self.scm.reset_hidden_posterior()
             interface = make_agent_interface(env)
             for _ in range(min(steps_per_sample, 40)):  # 干预上限 40/回合
                 action = self._random_push(obs)
                 if action is None:
                     break
-                before = {o.id: (o.x, o.y, o.color, o.shape, o.mass)
+                before = {o.id: (o.x, o.y, o.color, o.shape, o.mass, o.held)
                           for o in obs.objects}
                 target = next(o for o in obs.objects if o.id == action.obj_id)
                 mark = self.total_compute_energy()
                 dist = self.scm.predict_displacement(
-                    target.color, target.shape, target.mass)
+                    target.color, target.shape, target.mass,
+                    obj_id=target.id)
                 interface.register_prediction(action, PredictionDistribution(
                     variable=f"displacement[obj{target.id}]",
                     displacement_dist=dict(dist),
-                    trigger_prob=self.scm.predict_trigger(target.color),
+                    trigger_prob=self.scm.predict_trigger(target.color,
+                                                     obj_id=target.id),
                     timestamp=obs.step))
                 planning_compute = self.total_compute_energy() - mark
                 obs, cost, done, feedback = interface.step(
@@ -176,7 +193,14 @@ class TanjieAgent:
     # ---------- 学习更新 ----------
     def _learn_from(self, before: dict, obs: Observation,
                     action: Action) -> Optional[dict]:
-        """仅从可见观测转移学习（审查修复 3：不读规则触发信息）。"""
+        """仅从可见观测转移学习（审查修复 3：不读规则触发信息）。
+
+        隐藏后验联动观测（增量 9）：其他物体是否同步同向移动 1 格；
+        删失（不计似然）情形——目标未移动（联动不结算）、被拿起、
+        目的地被占/出界（想动动不了）、与目标相邻（R6 链式混杂）、
+        位于目标正上方（R3 支撑混杂）。before 元组第 6 位为 held
+        （旧调用方 5 元组兼容，缺省未拿起）。
+        """
         if action.type != "push" or action.obj_id is None or action.direction is None:
             return None
         b = before.get(action.obj_id)
@@ -190,10 +214,32 @@ class TanjieAgent:
             o.id != action.obj_id and o.id in before
             and (o.x, o.y) != (before[o.id][0], before[o.id][1])
             for o in obs.objects)
+        occupied_before = {(v[0], v[1]) for v in before.values()
+                           if len(v) < 6 or not v[5]}
+        linkage_observations = []
+        for o in obs.objects:
+            if o.id == action.obj_id or o.id not in before:
+                continue
+            bx, by = before[o.id][0], before[o.id][1]
+            held_before = len(before[o.id]) >= 6 and bool(before[o.id][5])
+            dest = (bx + dx, by + dy)
+            censored = (
+                displacement == 0 or held_before or o.held
+                or not (0 <= dest[0] < 10 and 0 <= dest[1] < 10)
+                or dest in occupied_before
+                or abs(bx - b[0]) + abs(by - b[1]) == 1
+                or (bx == b[0] and by == b[1] - 1))
+            linkage_observations.append({
+                "obj_id": o.id, "color": before[o.id][2],
+                "moved": (o.x - bx, o.y - by) == (dx, dy),
+                "censored": censored})
         residual = self.scm.update_from_transition(
-            b[2], b[3], displacement, linked, mass=b[4])
+            b[2], b[3], displacement, linked, mass=b[4],
+            obj_id=action.obj_id,
+            linkage_observations=linkage_observations)
         return {"displacement": displacement, "linked": linked,
                 "residual": residual,
+                "hidden_posterior": self.scm.hidden_posterior_summary(),
                 "features": {"color": b[2], "shape": b[3], "mass": b[4]}}
 
     def rule_statement(self) -> dict:
@@ -214,6 +260,20 @@ class TanjieAgent:
         for color, (hit, total) in self.scm.linkage_counts.items():
             if total >= 3 and hit / total > 0.5:
                 statement[f"R2[color={color}]"] = {"link_by": "color"}
+        # 隐藏后验陈述（增量 9）：模式后验过强阈值才陈述，并带
+        # 后验值明示不确定性；观察期无转移学习时后验为先验，不陈述。
+        if self.scm.hidden_posterior_enabled \
+                and self.scm.hidden_observation_count >= 3:
+            link_post = self.scm.linkage_mode_posterior()
+            if link_post.get("hidden", 0.0) > 0.8:
+                statement["R2[hidden]"] = {
+                    "link_by": "hidden",
+                    "posterior": link_post["hidden"]}
+            anchor_post = self.scm.anchor_mode_posterior()
+            for mode, fast_class in (("h1_fast", 1),):
+                if anchor_post.get(mode, 0.0) > 0.8:
+                    statement[f"R1[hidden={fast_class}]"] = {
+                        "k": 2, "posterior": anchor_post[mode]}
         return statement
 
     # ---------- 单步学习循环 ----------
@@ -255,12 +315,13 @@ class TanjieAgent:
             if obs.objects:
                 focal = obs.objects[obs.step % len(obs.objects)]
                 dist = self.scm.predict_displacement(
-                    focal.color, focal.shape, focal.mass)
+                    focal.color, focal.shape, focal.mass, obj_id=focal.id)
                 probe_action = Action("push", focal.id, (1, 0))
                 interface.register_prediction(probe_action, PredictionDistribution(
                     variable=f"observe_probe_displacement[obj{focal.id}]",
                     displacement_dist=dict(dist),
-                    trigger_prob=self.scm.predict_trigger(focal.color),
+                    trigger_prob=self.scm.predict_trigger(focal.color,
+                                                     obj_id=focal.id),
                     timestamp=obs.step))
                 probe = {"obj_id": focal.id, "color": focal.color,
                          "shape": focal.shape, "mass": focal.mass,
@@ -344,7 +405,7 @@ class TanjieAgent:
             return finish(new_obs, trace + ["EVALUATE"])
 
         trace.append("ACT")
-        before = {o.id: (o.x, o.y, o.color, o.shape, o.mass) for o in obs.objects}
+        before = {o.id: (o.x, o.y, o.color, o.shape, o.mass, o.held) for o in obs.objects}
         prediction_id = interface.register_prediction(
             proposal.action, proposal.predicted_distribution)
         planning_compute = self.total_compute_energy() - step_mark
@@ -389,6 +450,10 @@ class TanjieAgent:
                                  "predicted_dist": dist,
                                  "confidence": confidence, "correct": correct,
                                  "linked_visible": learned["linked"]}
+            if learned.get("hidden_posterior") is not None:
+                # 后验剖面摘要进留档（增量 9）：智能体内部状态呈现，
+                # 不进 StepFeedback、不作判定依据。
+                record["hidden_posterior"] = learned["hidden_posterior"]
             self.episodic.store({"action": proposal.action.to_dict(),
                                  "prediction": dist, "outcome": cat,
                                  "cost": cost,

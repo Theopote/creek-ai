@@ -64,13 +64,44 @@ class HomeostaticRegulator(Module):
 
 
 class StructuralCausalModel(Module):
-    """结构因果模型 SCM（规格 3.3）——初稿为计数型规则学习器占位。
+    """结构因果模型 SCM（规格 3.3）——计数型学习器 + 隐藏类别后验。
 
     真实部分：变量/边集合、来源标注、干预预测接口 P(y|do(x)) 形式、
-    残差计算。占位部分：结构方程用经验计数分布代替，未做因果发现。
+    残差计算、隐藏类别联合后验（增量 9，见下）。占位部分：结构方程
+    用经验计数分布代替，未做一般因果发现。
     TODO(O3): 潜状态到因果变量映射的干预一致性测试未定义（规格 9.4/9.7）；
     初稿因果变量直接取可见属性，未通过一致性测试的变量本不应进入 do 演算，
     此为已知简化，正式版须补测试门控。
+
+    隐藏类别后验（增量 9，灵感来源 ntps-proto M6 隐藏源剖面推断，
+    见 docs/inspiration-ntps.md）：对每物体维护隐藏类别（基数 2，
+    协议 1.1）后验。剖面思想对应物：不估点值，而在假设空间上维护
+    完整后验剖面——联动模式 {none,color,hidden} × 位移锚点模式
+    {none,h1_fast} × 全物体隐藏赋值（n≤8 时 2^n 可枚举，
+    6×256=1536 假设），均匀先验，由可见转移观测贝叶斯更新：
+    联动观测（push 后其他物体是否同步同向移动 1 格；被阻挡/相邻
+    链式混杂者由智能体侧删失不计）与锚点观测（目标位移格数；
+    h_fast 类预期 2 格、其余 1 格）。似然带混杂地板
+    HIDDEN_EPSILON（R3/R4/R5/R6 等其他规则、观测噪声造成的
+    表观联动/位移不使假设概率归零）。纪律：
+    - 只用智能体可见转移，不读规则触发/隐藏真值（审查修复 3）；
+    - 标签对称性：仅联动证据只能定相对划分（同类/异类），
+      边际保持 0.5 不虚假集中；绝对标签由锚点定义——h=1 即
+      锚点阳性类（位移 2 格类）。环境规则若以 hidden=0 为特殊
+      类，推断标签与环境真值互换，但划分与预测混合不变；
+      规则陈述中的 hidden 值只在锚点约定下成立；
+    - 无信号（全删失/无观测）后验恒为先验；
+    - 后验是假设族内的剖面，不是规律证据：假设族外规则
+      （如谓词引用 hidden 的 R4/R5/R7）会使后验失配，
+      正式采信前仍须嵌套零模型检验与失配校准（M6b/M6c、O2）；
+    - 物体身份只在回合内有效（id 每回合重抽隐藏类别），
+      begin_episode 重置后验剖面；隐藏条件计数跨回合保留
+      （与位移计数同为学习状态）。
+    干预预测用后验混合：位移分布按隐藏条件软计数
+    (color,shape,mass,h) 以边际后验加权，触发概率同理按
+    (color,h) 软计数混合；软计数不足时回退边际计数预测。
+    消融：hidden_posterior_enabled=False 时后验恒均匀、
+    预测退化为原边际/条件计数口径（SystemConfig.hidden_posterior）。
     """
 
     name = "structural_causal_model"
@@ -81,8 +112,17 @@ class StructuralCausalModel(Module):
     # 质量条件依赖。仍是计数型占位学习器，不夸大为因果发现。
     CONDITIONAL_NODE = "displacement_by_mass"
     CONDITIONAL_MIN_COUNT = 2  # 条件计数达到此数才接管预测，否则回退边际
+    # 隐藏类别后验（增量 9）：基数与协议 1.1 一致；epsilon 为混杂
+    # 似然地板（代码层约定，未经失配校准，正式实验前须冻结或降级）
+    HIDDEN_CARDINALITY = 2
+    HIDDEN_EPSILON = 0.10
+    HIDDEN_MAX_OBJECTS = 12  # 联合赋值枚举上限 2^12×9 假设
+    HIDDEN_MIN_SOFT_COUNT = 2.0  # 隐藏条件软计数达到此量才进预测混合
+    LINKAGE_MODES = ("none", "color", "hidden")
+    ANCHOR_MODES = ("none", "h1_fast")  # h=1 由锚点定义（见类注释）
 
-    def __init__(self, enabled: bool = True):
+    def __init__(self, enabled: bool = True,
+                 hidden_posterior_enabled: bool = True):
         super().__init__(enabled)
         # 位移计数：key=(color, shape) -> Counter[位移类别]
         self.displacement_counts: dict[tuple, Counter] = defaultdict(Counter)
@@ -92,11 +132,169 @@ class StructuralCausalModel(Module):
         self.active_nodes: set[str] = set()
         # 联动计数：key=color -> [联动发生次数, 总次数]
         self.linkage_counts: dict[int, list[int]] = defaultdict(lambda: [0, 0])
+        # 隐藏条件软计数（增量 9）：按后验边际加权，跨回合保留
+        # key=(color, shape, mass, h) -> Counter[位移类别]（浮点权重）
+        self.hidden_displacement_counts: dict[tuple, Counter] = \
+            defaultdict(Counter)
+        # key=(color, h) -> [联动软计数, 总软计数]
+        self.hidden_linkage_counts: dict[tuple, list[float]] = \
+            defaultdict(lambda: [0.0, 0.0])
+        self.hidden_posterior_enabled = hidden_posterior_enabled
+        self._hidden_obj_ids: list[int] = []
+        # 假设剖面：(联动模式, 锚点模式, 隐藏赋值元组, 对数权重)
+        self._hidden_hypotheses: list[tuple] = []
+        self.hidden_posterior_truncated = False
+        self.hidden_observation_count = 0
+        self.reset_hidden_posterior()
         self.nodes: set[str] = {"color", "shape", "mass", "position"}
         self.edges: set[tuple[str, str]] = {("push", "position")}
         self.provenance: dict[str, str] = {}  # 规律 -> 自验证/观察推断/借入
         self.version = 0
         self.residual_history: list[float] = []
+
+    # ---------- 隐藏类别后验（增量 9，ntps-proto M6 剖面思想） ----------
+    def reset_hidden_posterior(self) -> None:
+        """回合开始重置后验剖面（物体身份/隐藏类别每回合重抽）。
+
+        隐藏条件软计数不重置（跨回合学习状态，与位移计数一致）。
+        """
+        self._hidden_obj_ids = []
+        self.hidden_posterior_truncated = False
+        self.hidden_observation_count = 0
+        log_prior = -math.log(len(self.LINKAGE_MODES)
+                              * len(self.ANCHOR_MODES))
+        self._hidden_hypotheses = [
+            (link, anchor, (), log_prior)
+            for link in self.LINKAGE_MODES for anchor in self.ANCHOR_MODES]
+
+    def register_hidden_objects(self, obj_ids) -> None:
+        """登记回合内物体 id，联合赋值空间随新物体扩增（均匀分裂）。"""
+        if not self.hidden_posterior_enabled:
+            return
+        for oid in obj_ids:
+            if oid in self._hidden_obj_ids:
+                continue
+            if len(self._hidden_obj_ids) >= self.HIDDEN_MAX_OBJECTS:
+                # 超枚举上限：明示截断，该物体边际恒均匀，不静默假装推断
+                self.hidden_posterior_truncated = True
+                continue
+            self._hidden_obj_ids.append(oid)
+            expanded = []
+            for link, anchor, assignment, log_w in self._hidden_hypotheses:
+                for h in range(self.HIDDEN_CARDINALITY):
+                    expanded.append((link, anchor, assignment + (h,),
+                                     log_w - math.log(self.HIDDEN_CARDINALITY)))
+            self._hidden_hypotheses = expanded
+
+    def _hidden_weights(self) -> list[float]:
+        log_ws = [h[3] for h in self._hidden_hypotheses]
+        peak = max(log_ws)
+        ws = [math.exp(w - peak) for w in log_ws]
+        total = sum(ws)
+        return [w / total for w in ws]
+
+    def hidden_marginal(self, obj_id: int) -> tuple[float, float]:
+        """单物体隐藏类别边际后验 (P(h=0), P(h=1))；未登记/消融为均匀。"""
+        if not self.hidden_posterior_enabled \
+                or obj_id not in self._hidden_obj_ids:
+            return (0.5, 0.5)
+        idx = self._hidden_obj_ids.index(obj_id)
+        p1 = sum(w for w, hyp in zip(self._hidden_weights(),
+                                     self._hidden_hypotheses)
+                 if hyp[2][idx] == 1)
+        return (1.0 - p1, p1)
+
+    def same_hidden_probability(self, obj_a: int, obj_b: int) -> float:
+        """两物体同隐藏类别的后验概率（联动证据定的相对划分）。"""
+        if not self.hidden_posterior_enabled \
+                or obj_a not in self._hidden_obj_ids \
+                or obj_b not in self._hidden_obj_ids:
+            return 0.5
+        ia = self._hidden_obj_ids.index(obj_a)
+        ib = self._hidden_obj_ids.index(obj_b)
+        return sum(w for w, hyp in zip(self._hidden_weights(),
+                                       self._hidden_hypotheses)
+                   if hyp[2][ia] == hyp[2][ib])
+
+    def _mode_posterior(self, position: int, modes: tuple) -> dict:
+        out = {m: 0.0 for m in modes}
+        if not self.hidden_posterior_enabled:
+            return {m: 1.0 / len(modes) for m in modes}
+        for w, hyp in zip(self._hidden_weights(), self._hidden_hypotheses):
+            out[hyp[position]] += w
+        return out
+
+    def linkage_mode_posterior(self) -> dict:
+        return self._mode_posterior(0, self.LINKAGE_MODES)
+
+    def anchor_mode_posterior(self) -> dict:
+        return self._mode_posterior(1, self.ANCHOR_MODES)
+
+    def hidden_posterior_summary(self) -> dict:
+        """后验剖面摘要（留档呈现；智能体内部状态，非判定依据）。"""
+        marginals = {str(oid): list(self.hidden_marginal(oid))
+                     for oid in self._hidden_obj_ids}
+        return {
+            "enabled": self.hidden_posterior_enabled,
+            "marginals": marginals,
+            "linkage_mode_posterior": self.linkage_mode_posterior(),
+            "anchor_mode_posterior": self.anchor_mode_posterior(),
+            "observation_count": self.hidden_observation_count,
+            "truncated": self.hidden_posterior_truncated,
+            "epsilon": self.HIDDEN_EPSILON,
+            "note": "假设族内剖面后验，未经嵌套零模型/失配校准，"
+                    "不得作判定依据（O2/M6b/M6c）",
+        }
+
+    def update_hidden_posterior(self, target_id: int, target_color: int,
+                                displacement: Optional[int] = None,
+                                linkage_observations=()) -> dict:
+        """以一次可见转移更新隐藏后验剖面，返回摘要。
+
+        linkage_observations: 可迭代 dict {obj_id, color, moved, censored}；
+        censored=True（被阻挡/相邻链式混杂/被拿起）不计似然。
+        displacement=None 表示无锚点观测（如 toggle 即时步）。
+        无有效观测时后验不变（无信号不虚假集中）。
+        """
+        if not self.hidden_posterior_enabled:
+            return self.hidden_posterior_summary()
+        self.register_hidden_objects(
+            [target_id] + [o["obj_id"] for o in linkage_observations])
+        if target_id not in self._hidden_obj_ids:
+            return self.hidden_posterior_summary()
+        usable = [o for o in linkage_observations
+                  if not o.get("censored")
+                  and o["obj_id"] in self._hidden_obj_ids
+                  and o["obj_id"] != target_id]
+        if displacement is None and not usable:
+            return self.hidden_posterior_summary()
+        eps = self.HIDDEN_EPSILON
+        log_match, log_mismatch = math.log(1.0 - eps), math.log(eps)
+        t_idx = self._hidden_obj_ids.index(target_id)
+        updated = []
+        for link, anchor, assignment, log_w in self._hidden_hypotheses:
+            ll = log_w
+            if displacement is not None:
+                if anchor == "none":
+                    expected = 1
+                else:  # h1_fast：h=1 为锚点阳性类（标签约定）
+                    expected = 2 if assignment[t_idx] == 1 else 1
+                ll += log_match if displacement == expected else log_mismatch
+            for o in usable:
+                o_idx = self._hidden_obj_ids.index(o["obj_id"])
+                if link == "none":
+                    expected_moved = False
+                elif link == "color":
+                    expected_moved = o["color"] == target_color
+                else:  # hidden
+                    expected_moved = assignment[o_idx] == assignment[t_idx]
+                ll += log_match if bool(o["moved"]) == expected_moved \
+                    else log_mismatch
+            updated.append((link, anchor, assignment, ll))
+        self._hidden_hypotheses = updated
+        self.hidden_observation_count += 1
+        self._charge("scm_update")  # 剖面更新计算并入既有 scm_update 常数
+        return self.hidden_posterior_summary()
 
     @staticmethod
     def dist_from_counts(counts: Counter) -> dict[str, float]:
@@ -107,34 +305,85 @@ class StructuralCausalModel(Module):
         return {k: v / s for k, v in dist.items()}
 
     def predict_displacement(self, color: int, shape: int,
-                             mass: Optional[int] = None) -> dict[str, float]:
+                             mass: Optional[int] = None,
+                             obj_id: Optional[int] = None) -> dict[str, float]:
         counts = self.displacement_counts.get((color, shape), Counter())
         if self.CONDITIONAL_NODE in self.active_nodes and mass is not None:
             cond = self.conditional_counts.get((color, shape, mass), Counter())
             if sum(cond.values()) >= self.CONDITIONAL_MIN_COUNT:
                 counts = cond  # 新节点进入预测路径（审查修复第 5 条）
         dist = self.dist_from_counts(counts)
+        # 后验混合（增量 9）：隐藏条件软计数充足时，按该物体边际
+        # 后验混合两类位移分布；不足/消融/未登记回退边际口径。
+        if self.hidden_posterior_enabled and obj_id is not None \
+                and mass is not None:
+            self.register_hidden_objects([obj_id])
+            soft = [self.hidden_displacement_counts.get(
+                (color, shape, mass, h), Counter())
+                for h in range(self.HIDDEN_CARDINALITY)]
+            if sum(sum(c.values()) for c in soft) \
+                    >= self.HIDDEN_MIN_SOFT_COUNT:
+                marginal = self.hidden_marginal(obj_id)
+                dist = {cat: sum(marginal[h]
+                                  * self.dist_from_counts(soft[h])[cat]
+                                  for h in range(self.HIDDEN_CARDINALITY))
+                        for cat in DISPLACEMENT_CATEGORIES}
         self._charge("scm_predict")
         return dist
 
-    def predict_trigger(self, color: int) -> float:
+    def predict_trigger(self, color: int,
+                        obj_id: Optional[int] = None) -> float:
         hit, total = self.linkage_counts.get(color, [0, 0])
-        return (hit + 1) / (total + 2)
+        base = (hit + 1) / (total + 2)
+        if not self.hidden_posterior_enabled or obj_id is None:
+            return base
+        self.register_hidden_objects([obj_id])
+        soft = [self.hidden_linkage_counts.get((color, h), [0.0, 0.0])
+                for h in range(self.HIDDEN_CARDINALITY)]
+        if sum(s[1] for s in soft) < self.HIDDEN_MIN_SOFT_COUNT:
+            return base
+        marginal = self.hidden_marginal(obj_id)
+        return sum(marginal[h] * (soft[h][0] + 1) / (soft[h][1] + 2)
+                   for h in range(self.HIDDEN_CARDINALITY))
 
     def update_from_transition(self, color: int, shape: int,
                                displacement: int, linked: bool,
-                               mass: Optional[int] = None) -> float:
-        """参数更新并返回解释残差（预测概率的负对数）。"""
-        dist = self.predict_displacement(color, shape, mass)
+                               mass: Optional[int] = None,
+                               obj_id: Optional[int] = None,
+                               linkage_observations=()) -> float:
+        """参数更新并返回解释残差（预测概率的负对数）。
+
+        obj_id/linkage_observations 给定时同步更新隐藏后验剖面
+        （增量 9）并按更新后边际软计数隐藏条件分布；残差按更新前
+        预测计算（先预测后学习，不偷看结果）。
+        """
+        dist = self.predict_displacement(color, shape, mass, obj_id=obj_id)
         cat = str(max(-2, min(2, displacement)))
         residual = -math.log(max(dist.get(cat, 1e-9), 1e-9))
+        if obj_id is not None:
+            self.update_hidden_posterior(
+                obj_id, color, displacement=displacement,
+                linkage_observations=linkage_observations)
         self.displacement_counts[(color, shape)][cat] += 1
         if mass is not None:
             self.conditional_counts[(color, shape, mass)][cat] += 1
+            if obj_id is not None and self.hidden_posterior_enabled:
+                marginal = self.hidden_marginal(obj_id)
+                for h in range(self.HIDDEN_CARDINALITY):
+                    if marginal[h] > 0:
+                        self.hidden_displacement_counts[
+                            (color, shape, mass, h)][cat] += marginal[h]
         rec = self.linkage_counts[color]
         rec[1] += 1
         if linked:
             rec[0] += 1
+        if obj_id is not None and self.hidden_posterior_enabled:
+            marginal = self.hidden_marginal(obj_id)
+            for h in range(self.HIDDEN_CARDINALITY):
+                soft = self.hidden_linkage_counts[(color, h)]
+                soft[1] += marginal[h]
+                if linked:
+                    soft[0] += marginal[h]
         self.provenance[f"displacement[{color},{shape}]"] = "self_verified"
         self.residual_history.append(residual)
         self._charge("scm_update")
@@ -322,7 +571,8 @@ class ActiveIntervention(Module):
         for o in obs.objects:
             if o.held or (o.x, o.y) in burdened:
                 continue
-            dist = scm.predict_displacement(o.color, o.shape, o.mass)
+            dist = scm.predict_displacement(o.color, o.shape, o.mass,
+                                            obj_id=o.id)
             sample_count = sum(scm.displacement_counts.get((o.color, o.shape), Counter()).values())
             epistemic, aleatoric = uncertainty.decompose(dist, sample_count)
             for dx, dy in self.DIRECTIONS:
@@ -332,7 +582,7 @@ class ActiveIntervention(Module):
                 pred = PredictionDistribution(
                     variable=f"displacement[obj{o.id}]",
                     displacement_dist=dict(dist),
-                    trigger_prob=scm.predict_trigger(o.color),
+                    trigger_prob=scm.predict_trigger(o.color, obj_id=o.id),
                     epistemic=epistemic, aleatoric=aleatoric,
                     timestamp=obs.step)
                 push_action = Action("push", o.id, (dx, dy))
@@ -354,7 +604,7 @@ class ActiveIntervention(Module):
             pred = PredictionDistribution(
                 variable=f"displacement[obj{o.id}]",
                 displacement_dist={"0": 0.7, "1": 0.15, "-1": 0.15},
-                trigger_prob=scm.predict_trigger(o.color),
+                trigger_prob=scm.predict_trigger(o.color, obj_id=o.id),
                 epistemic=0.3, aleatoric=0.2, timestamp=obs.step)
             toggle_action = Action("toggle", o.id)
             cov_key = CoverageTracker.coverage_key(

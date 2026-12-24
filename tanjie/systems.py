@@ -31,8 +31,9 @@ SYSTEMS: dict[str, SystemConfig] = {
         description="去结构可塑性消融：拓扑冻结，仅参数更新"),
     "G": SystemConfig(
         name="G", intrinsic_motivation=False, structural_plasticity=False,
-        homeostasis=False, greedy_info_gain=True,
-        description="启发式主动学习基线：信息增益贪心、无结构可塑性、无稳态（协议 10.5）"),
+        homeostasis=False, greedy_info_gain=True, hidden_posterior=False,
+        description="启发式主动学习基线：信息增益贪心、无结构可塑性、无稳态、"
+                    "无隐藏后验（协议 10.5，增量 9 基线纯度）"),
 }
 
 

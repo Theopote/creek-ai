@@ -78,6 +78,7 @@ tests/
   test_review_fixes2.py 接口收窄 + 第 4-6 条修复 stated case
   test_creek_ai_alias.py creek_ai 别名包与 tanjie 等价
   test_coverage_exploration.py 覆盖驱动探索与诊断失配警告 stated case
+  test_hidden_posterior.py 隐藏类别后验（合成联动/无信号/消融）stated case
 docs/
   inspiration-ntps.md ntps-proto 灵感映射表（结论→模块→已用/待用/不用）
 run_smoke.py      冒烟实验入口
@@ -92,7 +93,7 @@ artifacts/        冒烟运行留档 JSON（审计/预测登记/种子清单/失
 |---|---|---|---|
 | 稳态调节器 | modules.HomeostaticRegulator | h_t、红线、探索余量 B_t | 真实骨架；设定点先验给定（TODO 来源设计） |
 | 内在动机与探索策略 | modules.IntrinsicMotivation + CoverageTracker | 预期信息增益+覆盖新颖度+稳态收益约束优化（规格 9.2） | 真实评分；覆盖项增量 7（ntps-proto M5，默认小权重 0.1、可消融）；仲裁权重临时（O1） |
-| 结构因果模型 SCM | modules.StructuralCausalModel | 干预预测、残差、来源标注 | 计数型学习器占位；条件节点激活后进预测路径；无因果发现（O3） |
+| 结构因果模型 SCM | modules.StructuralCausalModel | 干预预测、残差、来源标注、隐藏类别后验 | 计数型学习器占位；条件节点激活后进预测路径；隐藏后验增量 9（ntps-proto M6 剖面：联动模式×锚点模式×隐藏赋值联合后验、预测后验混合、可消融，G 基线关闭）；无一般因果发现（O3） |
 | 主动干预与实验设计 | modules.ActiveIntervention | 候选生成、信息增益/代价比 | 真实 |
 | 结构可塑性 | modules.StructuralPlasticity | 诊断→沙盒留出验证→提交/回滚计费 | 启发式诊断占位（O2）；沙盒为真实留出比较；候选结构仅一种条件节点 |
 | 情景/语义记忆 | modules.Episodic/SemanticMemory | 事件四元组、重放巩固 | 真实骨架；保留策略占位 |
@@ -199,7 +200,7 @@ python3 decision.py --verify-manifest       # 核验冻结哈希清单
 ## 已知未实现项（如实清单）
 
 占位实现（接口真实、内部简化）：
-- SCM 为计数型位移/联动学习器，无因果发现、无潜状态层（规格 D1 混合表征未实现）。
+- SCM 为计数型位移/联动学习器 + 隐藏类别后验剖面（增量 9：均匀先验、联动/锚点观测更新、干预预测后验混合、SystemConfig.hidden_posterior 消融开关、G 基线关闭；仅联动证据只定相对划分、边际不虚假集中，绝对标签由锚点定义、与环境真值可能互换但预测混合不变；epsilon=0.10 为代码层约定未经失配校准）。仍无一般因果发现、潜状态层仅此一维隐藏类别（规格 D1 混合表征未完整实现），后验未经嵌套零模型/失配校准不得作判定依据（O2/M6b/M6c）。
 - 结构可塑性诊断后验为启发式占位；候选结构仅一种条件节点（displacement_by_mass），沙盒为真实留出验证。
 - 不确定性分解为样本量衰减近似，未做频率校准（calibration_version=uncalibrated-v0）；弃权阈值 0.55 已写入协议 v1.1 冻结（6.5）。
 - 社会学习仅接口与信任权重更新；心智理论、共同注意未实现。
@@ -294,7 +295,10 @@ SystemConfig.coverage_exploration 消融开关，只登记实际执行干预，
 G/E 基线不读覆盖项）；M6b 嵌套零模型→沙盒边际基线明示为
 nested_null、诊断恒带 nested_null_check 与 mismatch_warning
 进留档（M6c 失配误报教训，数值不可迁移）；M3 几何路线不用、
-强基线纪律已用。待用：集成分歧信号、隐藏源剖面推断、诊断层
+强基线纪律已用。增量 9（2026-12-24）：M6 隐藏源剖面→隐藏
+类别联合后验落地（联动/锚点观测更新、预测后验混合、消融开关、
+合成联动场景后验集中到真值类且无信号不虚假集中，测试
+test_hidden_posterior.py）。待用：集成分歧信号、诊断层
 嵌套零模型检验、阈值失配校准、成对相互作用项——均未实现。
 覆盖与警告只改探索启发式与留档呈现，不改变任何判定口径；
 覆盖权重为代码层约定，正式实验前须冻结或降级，并对 G/E

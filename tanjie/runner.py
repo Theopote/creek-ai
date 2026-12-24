@@ -190,6 +190,9 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
                   "verified": env.verify_prediction(pid)}
             for pid, rec in env.predictions.items()},
         "loss_series": losses,
+        # 隐藏后验剖面回合末摘要（增量 9，智能体内部状态留档，
+        # 非判定依据；消融系统 enabled=False、边际恒均匀）
+        "hidden_posterior": agent.scm.hidden_posterior_summary(),
     }
     if stage == "shift" and env.shift_record:
         latency, censored = metrics.detection_latency(
