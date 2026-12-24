@@ -771,8 +771,10 @@ class ArbitrationDecision:
     Pareto 秩（0 为非支配前沿；不可行者为 None，不进排序）、
     支配它的可行候选数、前沿内偏好值（仅前沿成员）。冲突以
     前沿大小与四维极差呈现（规格 9.5 冲突作状态变量记录；
-    长期冲突触发结构诊断未实现，O2）。账本进 agent 步记录
-    留档，使每次选择可复算、可归因，不静默。
+    长期冲突触发结构诊断未实现，O2）。parameters 记录本次
+    仲裁实际所用版本/余粮/偏好/标量权重（增量 14 权重记账，
+    附录草案 F.4）：改参可由留档核对，不靠代码版本猜。账本
+    进 agent 步记录留档，使每次选择可复算、可归因，不静默。
     """
 
     proposal: Optional[InterventionProposal]
@@ -783,11 +785,13 @@ class ArbitrationDecision:
     ledger: list[dict] = field(default_factory=list)
     front_sizes: list[int] = field(default_factory=list)
     selected_index: Optional[int] = None
+    parameters: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {"mode": self.mode, "reason": self.reason,
                 "margin": self.margin,
                 "exploration_amplitude": self.exploration_amplitude,
+                "parameters": self.parameters,
                 "front_sizes": list(self.front_sizes),
                 "selected_index": self.selected_index,
                 "conflict": {
@@ -996,6 +1000,21 @@ class IntrinsicMotivation(Module):
         margin = float(homeo.get("margin", 0.0))
         amplitude = self.exploration_amplitude(margin)
         mode = "pareto" if self.pareto_arbitration else "scalar"
+        # 权重记账（增量 14）：实际所用参数随账本留档。注意
+        # pareto 模式下 scalar_weights 不参与选择（覆盖维用
+        # 原始新颖度、w_coverage 不缩放），记账时如实呈现，
+        # 归因/调参维度计数须区分生效与惰性参数（附录 F.4）。
+        parameters = {
+            "arbitration_version": self.ARBITRATION_VERSION,
+            "margin_full": self.MARGIN_FULL,
+            "homeostatic_gain_rate": self.HOMEOSTATIC_GAIN_RATE,
+            "explore_info_share": self.EXPLORE_INFO_SHARE,
+            "conserve_homeo_share": self.CONSERVE_HOMEO_SHARE,
+            "scalar_weights": {"w_info": self.w_info,
+                               "w_coverage": self.w_coverage,
+                               "w_homeostasis": self.w_homeostasis,
+                               "w_cost": self.w_cost},
+        }
         vectors = [self.objectives(c, homeo, energy_budget)
                    for c in candidates]
         for _ in candidates:
@@ -1025,12 +1044,13 @@ class IntrinsicMotivation(Module):
                 feasible_idx.append(i)
         if not candidates:
             return ArbitrationDecision(
-                None, mode, "no_candidates", margin, amplitude, ledger)
+                None, mode, "no_candidates", margin, amplitude, ledger,
+                parameters=parameters)
         if not feasible_idx:
             return ArbitrationDecision(
                 None, mode,
                 "survival_mode" if survival else "all_infeasible",
-                margin, amplitude, ledger)
+                margin, amplitude, ledger, parameters=parameters)
         if not self.pareto_arbitration:
             # 消融回退：硬约束过滤后标量加权最大（原 score 口径，
             # 此处内联计算避免重复收费，数值与 score() 一致）。
@@ -1046,7 +1066,7 @@ class IntrinsicMotivation(Module):
                     best_i, best_score = i, value
             return ArbitrationDecision(
                 candidates[best_i], mode, "selected", margin, amplitude,
-                ledger, selected_index=best_i)
+                ledger, selected_index=best_i, parameters=parameters)
         feasible_vectors = [vectors[i] for i in feasible_idx]
         fronts = self.non_dominated_sort(feasible_vectors)
         for rank, front in enumerate(fronts):
@@ -1072,7 +1092,7 @@ class IntrinsicMotivation(Module):
         return ArbitrationDecision(
             candidates[best_i], mode, "selected", margin, amplitude,
             ledger, front_sizes=[len(f) for f in fronts],
-            selected_index=best_i)
+            selected_index=best_i, parameters=parameters)
 
 
 class ActiveIntervention(Module):

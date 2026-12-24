@@ -1,12 +1,15 @@
-"""增量 13 stated case：O1 多目标仲裁（需求账本 Pareto 前沿选择）。
+"""增量 13/14 stated case：O1 多目标仲裁（需求账本 Pareto 前沿选择）。
 
 裁决草案见 docs/o1-arbitration-draft.md（待冻结）。本文件钉住：
 支配关系定义与非支配分层、硬约束优先于一切目标（保命模式/
 逐候选不可行）、被支配候选永不入选、余量（余粮）决定探索
 幅度并能在前沿内翻转选择、消融回退标量加权且硬约束仍先行、
-账本完整进 agent 步记录、仲裁计费口径。
+账本完整进 agent 步记录、仲裁计费口径；增量 14 钉住决胜
+确定性（同输入多次一致、候选顺序打乱时非全等者胜者不变、
+全等者输入序决胜的差异明示）与权重记账字段。
 """
 import dataclasses
+import itertools
 import unittest
 
 from tanjie import costs
@@ -283,6 +286,190 @@ class TestAgentIntegration(unittest.TestCase):
         cheap = _proposal(cost=2.0)
         self.assertIsNone(safety.violation(cheap, obs, 0, 40))
         self.assertEqual(safety.check(cheap, obs, 0, 40), (True, "ok"))
+
+
+class TestTieBreakDeterminism(unittest.TestCase):
+    """增量 14：决胜确定性。
+
+    决胜序（modules.IntrinsicMotivation.select）：前沿内偏好 →
+    信息增益 → 覆盖 → 稳态收益 → 低代价 → 输入序靠前。前五项
+    均与候选顺序无关（归一化只用前沿极差、支配只看向量），
+    故非全等候选打乱顺序胜者不变；仅四维全等（偏好亦全等）
+    时输入序成为唯一区分，打乱后胜者随之改变——该差异是
+    明示的确定性约定（选先出现者、不随机），账本中两候选
+    目标/偏好/秩全等可复算，不是隐藏的顺序泄漏。
+    """
+
+    def _candidates(self):
+        return [
+            _proposal(0, info=2.0, novelty=1.0, cost=5.0),   # 探索型
+            _proposal(1, info=0.2, novelty=0.1, cost=2.0),   # 保守型
+            _proposal(2, info=0.3, novelty=2.0, cost=4.0),   # 覆盖型
+            _proposal(3, info=0.1, novelty=0.1, cost=4.0),   # 被支配
+            _proposal(4, info=3.0, novelty=2.0, cost=2.0),   # 硬约束不可行
+        ]
+
+    @staticmethod
+    def _feasible(candidate):
+        return "energy_floor" if candidate.action.obj_id == 4 else None
+
+    def test_same_input_repeated_identical(self):
+        cands = self._candidates()
+        order_before = list(cands)
+        intrinsic = IntrinsicMotivation()
+        decisions = [intrinsic.select(cands, _homeo(margin=0.25),
+                                      feasible=self._feasible)
+                     for _ in range(20)]
+        first = decisions[0].to_dict()
+        for decision in decisions:
+            self.assertIs(decision.proposal, decisions[0].proposal)
+            self.assertEqual(decision.to_dict(), first)
+        # 新实例同输入同结果（无隐藏状态/随机源参与决胜）
+        fresh = IntrinsicMotivation().select(
+            cands, _homeo(margin=0.25), feasible=self._feasible)
+        self.assertEqual(fresh.to_dict(), first)
+        # select 不改动输入列表顺序；重复调用只累积计费不改选择
+        self.assertEqual(cands, order_before)
+        self.assertAlmostEqual(
+            intrinsic.compute_energy,
+            20 * len(cands) * costs.compute_cost("intrinsic_score"))
+
+    def test_shuffled_order_same_winner_across_margins(self):
+        cands = self._candidates()
+        cases = [(0.95, {}, 0), (0.25, {}, 0),
+                 (0.0, {"energy_ratio": 0.05, "stability": 0.79}, 1)]
+        for margin, kw, winner_id in cases:
+            for perm in itertools.permutations(cands):
+                decision = IntrinsicMotivation().select(
+                    list(perm), _homeo(margin=margin, **kw),
+                    energy_budget=10.0, feasible=self._feasible)
+                self.assertEqual(decision.proposal.action.obj_id,
+                                 winner_id)
+                self.assertEqual(decision.front_sizes, [3, 1])
+                # selected_index 随打乱移动到胜者所在位置
+                self.assertEqual(
+                    perm[decision.selected_index].action.obj_id, winner_id)
+
+    def test_shuffled_ledger_per_candidate_invariant(self):
+        cands = self._candidates()
+        baseline = IntrinsicMotivation().select(
+            cands, _homeo(margin=0.25), feasible=self._feasible)
+        def by_obj(decision):
+            return {e["action"]["obj_id"]: (
+                        e["objectives"], e["feasible"],
+                        e["infeasible_reason"], e["pareto_rank"],
+                        e["dominated_by_count"], e["front_preference"])
+                    for e in decision.ledger}
+        expected = by_obj(baseline)
+        for perm in itertools.permutations(cands):
+            decision = IntrinsicMotivation().select(
+                list(perm), _homeo(margin=0.25), feasible=self._feasible)
+            # 逐候选账本（目标/可行性/秩/偏好）与顺序无关，
+            # 只有 index 位置随输入序走
+            self.assertEqual(by_obj(decision), expected)
+            self.assertEqual([e["index"] for e in decision.ledger],
+                             list(range(len(cands))))
+
+    def test_non_dominated_sort_shuffle_membership_invariant(self):
+        vectors = [
+            ObjectiveVector(2.0, 0.0, 0.0, 5.0),
+            ObjectiveVector(0.0, 2.0, 0.0, 5.0),
+            ObjectiveVector(1.0, 1.0, 0.0, 1.0),
+            ObjectiveVector(0.5, 0.5, 0.0, 2.0),
+            ObjectiveVector(0.1, 0.1, 0.0, 3.0),
+        ]
+        expected = [{0, 1, 2}, {3}, {4}]
+        for perm in itertools.permutations(range(len(vectors))):
+            shuffled = [vectors[i] for i in perm]
+            fronts = IntrinsicMotivation.non_dominated_sort(shuffled)
+            # 层成员集合不变；层内顺序保持（打乱后的）输入序
+            self.assertEqual([{perm[pos] for pos in front}
+                              for front in fronts], expected)
+            for front in fronts:
+                self.assertEqual(front, sorted(front))
+
+    def test_exact_tie_secondary_key_order_independent(self):
+        """偏好精确并列时由信息增益决胜，与输入序无关。
+
+        用等分偏好系数构造精确并列（生产系数 0.65 下并列点
+        不落在简单数值上，此处只验决胜序机制本身）。
+        """
+        explorer = _proposal(0, info=2.0, novelty=0.0, cost=3.0)
+        coverer = _proposal(1, info=0.0, novelty=2.0, cost=3.0)
+        for order in ([explorer, coverer], [coverer, explorer]):
+            intrinsic = IntrinsicMotivation()
+            intrinsic.EXPLORE_INFO_SHARE = 0.5
+            decision = intrinsic.select(order, _homeo(margin=0.95))
+            prefs = [e["front_preference"] for e in decision.ledger]
+            self.assertEqual(prefs[0], prefs[1])  # 精确并列
+            self.assertIs(decision.proposal, explorer)  # 信息增益高者胜
+
+    def test_fully_equal_candidates_input_order_decides(self):
+        """四维全等：胜者恒为输入序靠前者，打乱后胜者随之改变。
+
+        差异明示：两候选目标/偏好/秩在账本中全等，唯一区分
+        是输入位置；selected_index 恒为 0。不随机、不按 obj_id
+        排序——候选生成序因此是仲裁定义的一部分（附录 F.3）。
+        """
+        a = _proposal(10, info=1.0, novelty=1.0, cost=3.0)
+        b = _proposal(11, info=1.0, novelty=1.0, cost=3.0)
+        for order, winner in (([a, b], a), ([b, a], b)):
+            decision = IntrinsicMotivation().select(order, _homeo())
+            self.assertIs(decision.proposal, winner)
+            self.assertEqual(decision.selected_index, 0)
+            self.assertEqual(decision.front_sizes, [2])
+            entries = decision.ledger
+            self.assertEqual(entries[0]["objectives"],
+                             entries[1]["objectives"])
+            self.assertEqual(entries[0]["front_preference"],
+                             entries[1]["front_preference"])
+            self.assertEqual(entries[0]["pareto_rank"],
+                             entries[1]["pareto_rank"])
+
+    def test_scalar_ablation_determinism_and_tie_difference(self):
+        cands = self._candidates()
+        for perm in itertools.permutations(cands):
+            decision = IntrinsicMotivation(
+                pareto_arbitration=False).select(
+                    list(perm), _homeo(), feasible=self._feasible)
+            self.assertEqual(decision.proposal.action.obj_id, 0)
+        # 标量分精确并列但目标不同：消融模式无次级决胜键，
+        # 输入序靠前者胜（与 Pareto 次级键的差异明示，附录 F.4）
+        a = _proposal(10, info=1.0, novelty=0.0, cost=2.0)
+        b = _proposal(11, info=0.9, novelty=1.0, cost=2.0)
+        for order, winner in (([a, b], a), ([b, a], b)):
+            decision = IntrinsicMotivation(
+                pareto_arbitration=False).select(order, _homeo())
+            scores = [e["scalar_score"] for e in decision.ledger]
+            self.assertEqual(scores[0], scores[1])
+            self.assertIs(decision.proposal, winner)
+            self.assertEqual(decision.selected_index, 0)
+
+    def test_arbitration_parameters_recorded_in_ledger(self):
+        """权重记账：版本/余粮/偏好/标量权重随每次仲裁进留档。"""
+        decision = IntrinsicMotivation(w_coverage=0.25).select(
+            self._candidates(), _homeo(margin=0.25),
+            feasible=self._feasible)
+        params = decision.to_dict()["parameters"]
+        self.assertEqual(params["arbitration_version"],
+                         IntrinsicMotivation.ARBITRATION_VERSION)
+        self.assertEqual(params["margin_full"],
+                         IntrinsicMotivation.MARGIN_FULL)
+        self.assertEqual(params["homeostatic_gain_rate"],
+                         IntrinsicMotivation.HOMEOSTATIC_GAIN_RATE)
+        self.assertEqual(params["explore_info_share"],
+                         IntrinsicMotivation.EXPLORE_INFO_SHARE)
+        self.assertEqual(params["conserve_homeo_share"],
+                         IntrinsicMotivation.CONSERVE_HOMEO_SHARE)
+        self.assertEqual(params["scalar_weights"],
+                         {"w_info": 1.0, "w_coverage": 0.25,
+                          "w_homeostasis": 0.1, "w_cost": 0.01})
+        # 消融模式同样记账（权重实际生效模式可复算）
+        scalar = IntrinsicMotivation(pareto_arbitration=False).select(
+            self._candidates(), _homeo(), feasible=self._feasible)
+        self.assertEqual(scalar.to_dict()["parameters"], params | {
+            "scalar_weights": {"w_info": 1.0, "w_coverage": 0.1,
+                               "w_homeostasis": 0.1, "w_cost": 0.01}})
 
 
 if __name__ == "__main__":
