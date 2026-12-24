@@ -568,9 +568,11 @@ class UncertaintyEstimator(Module):
     每箱样本饥饿、阶梯函数易过拟合且外推恒定；Platt 仅
     2 参数、单调平滑、小样本稳定，代价是只能修正单调的
     系统性过/欠自信，修不了非单调失校准（如实标注）。
-    校准只作用于置信度标量与弃权判定（阈值 0.55 在校准后
-    空间解释），登记的位移分布本身不改写——分布级校准
-    （温度缩放全分布）未做，不得宣称分布已校准。
+    Platt 只作用于置信度标量与弃权判定（阈值 0.55 在校准后
+    空间解释）。增量 21 起分布级温度校准落地：登记分布经
+    p^γ 重归一（γ 由自身对账历史在线拟合，见
+    calibrate_distribution），原始分布另行留档；学习计数仍
+    用原始分布对账，不让校准反馈污染计数。
     无数据/样本不足/单类结果时不拟合、恒等映射并明示状态，
     不虚假校准。拟合只用预测时点之前的历史（record_outcome
     后按间隔重拟合），校准后置信度为样本外量，ECE 留档
@@ -587,13 +589,19 @@ class UncertaintyEstimator(Module):
     CALIBRATION_PRIOR_WEIGHT = 2.0    # 向恒等映射的 L2 先验权重
     CALIBRATION_VERSION = "platt-v1"
     UNCALIBRATED_VERSION = "uncalibrated-v0"
+    # 分布温度校准（增量 21）：γ 界与版本，代码层约定待冻结
+    TEMPERATURE_MIN = 0.5
+    TEMPERATURE_MAX = 3.0
+    TEMPERATURE_VERSION = "temperature-v1-draft"
 
     def __init__(self, enabled: bool = True,
                  abstain_threshold: float = ABSTAIN_CONFIDENCE_THRESHOLD,
-                 calibration_enabled: bool = True):
+                 calibration_enabled: bool = True,
+                 temperature_enabled: bool = True):
         super().__init__(enabled)
         self.abstain_threshold = abstain_threshold
         self.calibration_enabled = calibration_enabled
+        self.temperature_enabled = temperature_enabled
         self.calibration_version = self.UNCALIBRATED_VERSION
         self.confidence_history: list[tuple[float, bool]] = []
         self._platt_a = 1.0
@@ -601,6 +609,14 @@ class UncertaintyEstimator(Module):
         self._fitted_at_n = 0
         self._calibration_status = (
             "insufficient_data" if calibration_enabled else "disabled")
+        # 分布温度校准状态（增量 21）：原始分布-结果对账历史
+        self.distribution_history: list[tuple[dict, str]] = []
+        self._temperature_gamma = 1.0
+        self._temperature_fitted_at_n = 0
+        self._temperature_status = (
+            "insufficient_data"
+            if calibration_enabled and temperature_enabled
+            else "disabled")
 
     @staticmethod
     def entropy(dist: dict[str, float]) -> float:
@@ -735,6 +751,14 @@ class UncertaintyEstimator(Module):
             "abstain_threshold_space": (
                 "calibrated" if self.calibration_version
                 == self.CALIBRATION_VERSION else "raw"),
+            "temperature_status": self._temperature_status,
+            "temperature_gamma": self._temperature_gamma
+                if self._temperature_status == "fitted" else None,
+            "temperature_version": self.TEMPERATURE_VERSION
+                if self._temperature_status == "fitted"
+                else self.UNCALIBRATED_VERSION,
+            "temperature_history_n": len(self.distribution_history),
+            "temperature_fitted_at_n": self._temperature_fitted_at_n,
         }
         if hist:
             from . import metrics as _metrics
@@ -746,6 +770,93 @@ class UncertaintyEstimator(Module):
                 _metrics.expected_calibration_error(
                     [self.calibrate_confidence(p) for p in raw], correct)
         return summary
+
+
+    # ---------- 分布温度校准（增量 21） ----------
+    @property
+    def temperature_gamma(self) -> float | None:
+        return self._temperature_gamma \
+            if self._temperature_status == "fitted" else None
+
+    def calibrate_distribution(self, dist: dict[str, float]) -> dict[str, float]:
+        """原始分布→温度校准分布 p^γ 重归一；未拟合/关闭恒等。
+
+        γ>1 锐化（修欠自信）、γ<1 平坦化（修过自信）；单调
+        变换保 argmax 与类别序，不改预测类别只改概率锐度。
+        """
+        if not self.calibration_enabled or \
+                not self.temperature_enabled or \
+                self._temperature_status != "fitted":
+            return dict(dist)
+        powered = {c: max(p, 0.0) ** self._temperature_gamma
+                   for c, p in dist.items()}
+        total = sum(powered.values())
+        if total <= 0:
+            return dict(dist)
+        return {c: v / total for c, v in powered.items()}
+
+    def fit_temperature(self) -> dict:
+        """在自身原始分布-结果历史上拟合 γ（最小化 NLL）。
+
+        数据纪律同 Platt：只读 distribution_history（agent
+        record_distribution_outcome 唯一入口，原始分布口径，
+        不读留出/封存/金标准/评估方量）。向 γ=1 的对数空间
+        L2 先验正则（权重同 CALIBRATION_PRIOR_WEIGHT）防小
+        样本锐化过冲；样本不足/单类不拟合恒等明示。拟合
+        扫描按历史长度记 calibration_fit_per_sample 同项。
+        黄金分割搜索（目标在 log γ 上近凸、界内确定性）。
+        """
+        hist = self.distribution_history
+        n = len(hist)
+        if not self.calibration_enabled or not self.temperature_enabled:
+            self._temperature_status = "disabled"
+            return self.calibration_summary()
+        n_correct = sum(1 for d, cat in hist
+                        if max(d, key=d.get) == cat)
+        if n < self.CALIBRATION_MIN_SAMPLES or \
+                min(n_correct, n - n_correct) \
+                < self.CALIBRATION_MIN_PER_CLASS:
+            self._temperature_status = "insufficient_data"
+            return self.calibration_summary()
+        lam = self.CALIBRATION_PRIOR_WEIGHT
+
+        def loss(log_gamma: float) -> float:
+            gamma = math.exp(log_gamma)
+            total = 0.5 * lam * log_gamma ** 2
+            for dist, cat in hist:
+                powered = {c: max(p, 1e-12) ** gamma
+                           for c, p in dist.items()}
+                q = powered.get(cat, 1e-12) / sum(powered.values())
+                total -= math.log(max(q, 1e-12))
+            return total
+
+        lo, hi = math.log(self.TEMPERATURE_MIN), \
+            math.log(self.TEMPERATURE_MAX)
+        inv_phi = (math.sqrt(5.0) - 1.0) / 2.0
+        c = hi - inv_phi * (hi - lo)
+        d = lo + inv_phi * (hi - lo)
+        for _ in range(60):
+            if loss(c) < loss(d):
+                hi, d = d, c
+                c = hi - inv_phi * (hi - lo)
+            else:
+                lo, c = c, d
+                d = lo + inv_phi * (hi - lo)
+        self._charge("calibration_fit_per_sample", units=n)
+        self._temperature_gamma = math.exp((lo + hi) / 2.0)
+        self._temperature_fitted_at_n = n
+        self._temperature_status = "fitted"
+        return self.calibration_summary()
+
+    def record_distribution_outcome(self, dist: dict[str, float],
+                                    category: str) -> None:
+        """登记原始分布-结果对账（增量 21 唯一入口）。"""
+        self.distribution_history.append((dict(dist), category))
+        if self.calibration_enabled and self.temperature_enabled and \
+                len(self.distribution_history) \
+                - self._temperature_fitted_at_n \
+                >= self.CALIBRATION_REFIT_INTERVAL:
+            self.fit_temperature()
 
     def should_abstain(self, dist: dict[str, float]) -> bool:
         """校准后置信度低于阈值则建议弃权（增量 11 联动）。

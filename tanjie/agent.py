@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 import random
 import statistics
+import dataclasses
 from dataclasses import dataclass
 from typing import Optional
 
@@ -59,6 +60,10 @@ class SystemConfig:
     # 阈值在校准后空间判定；False 为消融关闭（恒等映射、
     # 原始置信度判定）。G 启发式基线关闭（基线纯度）。
     calibration: bool = True
+    # 分布温度校准（增量 21）：登记分布 p^γ 在线拟合锐度；
+    # False 为单独消融（Platt 保留），隔离温度贡献。G 的
+    # calibration=False 同时关闭两者（基线纯度）。
+    temperature_calibration: bool = True
     # 多目标仲裁（增量 13，O1 裁决草案 docs/o1-arbitration-draft.md）：
     # True 为四维需求账本 Pareto 前沿选择（硬约束先行、余量决定
     # 探索幅度）；False 为消融回退标量加权（原 score 口径，硬约束
@@ -97,7 +102,8 @@ class TanjieAgent:
         self.episodic = M.EpisodicMemory()
         self.semantic = M.SemanticMemory()
         self.uncertainty = M.UncertaintyEstimator(
-            calibration_enabled=config.calibration)
+            calibration_enabled=config.calibration,
+            temperature_enabled=config.temperature_calibration)
         self.evaluation = M.EvaluationHarness()
         self.safety = M.SafetyConstraints()
         self.social = M.SocialLearningInterface()
@@ -502,8 +508,16 @@ class TanjieAgent:
 
         trace.append("ACT")
         before = {o.id: (o.x, o.y, o.color, o.shape, o.mass, o.held) for o in obs.objects}
+        # 分布温度校准（增量 21）：登记的是校准后分布（智能体
+        # 对外陈述的信念），原始分布留档并作温度拟合历史口径；
+        # 学习计数对账仍走原始分布路径（_learn_from/update_*），
+        # 校准不反馈污染计数。γ 未拟合/消融关闭时恒等。
+        calibrated_dist = self.uncertainty.calibrate_distribution(dist)
+        registered = dataclasses.replace(
+            proposal.predicted_distribution,
+            displacement_dist=calibrated_dist)
         prediction_id = interface.register_prediction(
-            proposal.action, proposal.predicted_distribution)
+            proposal.action, registered)
         planning_compute = self.total_compute_energy() - step_mark
         new_obs, cost, done, feedback = interface.step(
             proposal.action, compute_energy=planning_compute)
@@ -551,9 +565,13 @@ class TanjieAgent:
             cat = str(max(-2, min(2, learned["displacement"])))
             correct = max(dist, key=dist.get) == cat
             self.uncertainty.record_outcome(confidence, correct)
+            self.uncertainty.record_distribution_outcome(dist, cat)
             record["outcome"] = {"action_type": proposal.action.type,
                                  "displacement_category": cat,
-                                 "predicted_dist": dist,
+                                 "predicted_dist": calibrated_dist,
+                                 "raw_predicted_dist": dist,
+                                 "temperature_gamma":
+                                     self.uncertainty.temperature_gamma,
                                  "confidence": confidence,
                                  "calibrated_confidence":
                                      calibrated_confidence,
