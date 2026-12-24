@@ -23,6 +23,8 @@ flowchart LR
 | 实验 | [04-experiment-protocol.md](04-experiment-protocol.md) | 规则家族、八系统、六维指标、冻结纪律 | 想评估结论可信度的人 |
 | 决策 | [05-key-design-decisions.md](05-key-design-decisions.md) | D1–D10 取舍、O1–O3 开放问题 | 想参与设计讨论的人 |
 | 代码 | [06-code-tour.md](06-code-tour.md) | 目录、入口、测试、冒烟运行 | 想读/改代码的人 |
+| 策略 | [../strategy-and-testing.md](../strategy-and-testing.md) | 死路判据、转向流程、分阶段测试门、各模块健康度 | 想知道项目如何纠错的人 |
+| 实测 | [../pilot-2026-12-24.md](../pilot-2026-12-24.md) | 第一轮内部试点六维原始值与继续/转向判断（试点冒烟，非框架结论） | 想看当前效果量级的人 |
 
 ## 三条贯穿全项目的纪律
 
@@ -42,5 +44,7 @@ flowchart LR
 | 实验怎么做、如何判定 | [`../protocol-v1.2-draft.md`](../protocol-v1.2-draft.md)（现行冻结版 v1.2；v1.3 草案、v1.4 附录草案待批准、现不生效） |
 | 当前实现了什么、没实现什么 | [`../../README.md`](../../README.md) 模块职责表与未实现清单 |
 | 某项技术的规格细节 | [`../bf01-spec.md`](../bf01-spec.md)、[`../golden-spec.md`](../golden-spec.md)、[`../o1-arbitration-draft.md`](../o1-arbitration-draft.md) |
+| 死路如何判定、何时转向、测到哪一门 | [`../strategy-and-testing.md`](../strategy-and-testing.md)（工程机制，不改协议判定线） |
+| 最近一轮实测效果 | [`../pilot-2026-12-24.md`](../pilot-2026-12-24.md)（门 3 内部试点，数字不构成框架结论） |
 
 > **要点**：读本导览时请始终区分三层——**设计主张**（规格 v2，想做什么）、**协议承诺**（v1.2 冻结，如何证伪）、**代码现状**（冒烟级初稿，实际做到了哪一步）。三层不一致处，本导览会如实标注，而不是替项目圆场。
