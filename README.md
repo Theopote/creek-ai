@@ -79,9 +79,12 @@ tests/
   test_creek_ai_alias.py creek_ai 别名包与 tanjie 等价
   test_coverage_exploration.py 覆盖驱动探索与诊断失配警告 stated case
   test_hidden_posterior.py 隐藏类别后验（合成联动/无信号/消融/枚举记账/防泄漏）stated case
+  test_calibration.py 频率校准（Platt/冷启动/弃权联动/记账/防泄漏）stated case
+  test_pareto_arbitration.py O1 多目标仲裁（支配/硬约束优先/余量幅度/消融）stated case
 docs/
   inspiration-ntps.md ntps-proto 灵感映射表（结论→模块→已用/待用/不用）
   protocol-v1.4-appendix-draft.md v1.4 附录草案（隐藏后验枚举/先验/混合口径，现不生效）
+  o1-arbitration-draft.md O1 多目标仲裁裁决草案（Pareto 前沿/账本/消融，待冻结）
 run_smoke.py      冒烟实验入口
 decision.py       判定脚本独立入口（协议第 7 节六维判定/证伪/消融/冻结清单）
 freeze-manifest.json 冻结物哈希清单（decision.py --write-manifest 生成）
@@ -93,7 +96,7 @@ artifacts/        冒烟运行留档 JSON（审计/预测登记/种子清单/失
 | 模块 | 文件 | 职责 | 初稿实现程度 |
 |---|---|---|---|
 | 稳态调节器 | modules.HomeostaticRegulator | h_t、红线、探索余量 B_t | 真实骨架；设定点先验给定（TODO 来源设计） |
-| 内在动机与探索策略 | modules.IntrinsicMotivation + CoverageTracker | 预期信息增益+覆盖新颖度+稳态收益约束优化（规格 9.2） | 真实评分；覆盖项增量 7（ntps-proto M5，默认小权重 0.1、可消融）；仲裁权重临时（O1） |
+| 内在动机与探索策略 | modules.IntrinsicMotivation + CoverageTracker | 预期信息增益+覆盖新颖度+稳态收益约束优化（规格 9.2） | 真实评分；覆盖项增量 7（ntps-proto M5，默认小权重 0.1、可消融）；多目标仲裁增量 13（O1 裁决草案：硬约束先行+四维账本 Pareto 前沿+余量决定探索幅度，SystemConfig.pareto_arbitration 消融回退标量，待冻结） |
 | 结构因果模型 SCM | modules.StructuralCausalModel | 干预预测、残差、来源标注、隐藏类别后验 | 计数型学习器占位；条件节点激活后进预测路径；隐藏后验增量 9（ntps-proto M6 剖面：联动模式×锚点模式×隐藏赋值联合后验、预测后验混合、可消融，G 基线关闭）；无一般因果发现（O3） |
 | 主动干预与实验设计 | modules.ActiveIntervention | 候选生成、信息增益/代价比 | 真实 |
 | 结构可塑性 | modules.StructuralPlasticity | 诊断→沙盒留出验证→提交/回滚计费 | 启发式诊断占位（O2）；沙盒为真实留出比较；候选结构仅一种条件节点 |
@@ -222,6 +225,7 @@ python3 decision.py --verify-manifest       # 核验冻结哈希清单
 - SCM 为计数型位移/联动学习器 + 隐藏类别后验剖面（增量 9：均匀先验、联动/锚点观测更新、干预预测后验混合、SystemConfig.hidden_posterior 消融开关、G 基线关闭；仅联动证据只定相对划分、边际不虚假集中，绝对标签由锚点定义、与环境真值可能互换但预测混合不变；epsilon=0.10 为代码层约定未经失配校准）。仍无一般因果发现、潜状态层仅此一维隐藏类别（规格 D1 混合表征未完整实现），后验未经嵌套零模型/失配校准不得作判定依据（O2/M6b/M6c）。
 - 结构可塑性诊断后验为启发式占位；候选结构仅一种条件节点（displacement_by_mass），沙盒为真实留出验证。
 - 不确定性分解为样本量衰减近似；频率校准增量 11 已落地（Platt scaling 校准 top-label 置信度，calibration_version=platt-v1；选 Platt 不选等距回归：在线样本小、等距分箱样本饥饿易过拟合，Platt 2 参数单调平滑，代价是修不了非单调失校准）。校准只作用于置信度标量与弃权判定（阈值 0.55 在校准后空间解释，协议 v1.1 冻结 6.5 的原始空间口径随之变更，正式实验前须协议修订冻结校准定义/最小样本 20/正负各 3/重拟合间隔 10/先验权重 2.0 等代码层约定，口径已写入 v1.4 附录草案 E 节），登记位移分布本身不改写、分布级校准未做。无数据/样本不足/单类不拟合、恒等映射明示 insufficient_data，不虚假校准；拟合只用自身已执行干预的对账历史（增量 12 防泄漏测试钉住：不读沙盒/探索留出集、封存集/R8、金标准期望、评估方 ECE），只用预测时点前历史，runner 留档 ECE 原始/校准双列（校准列为样本外）；弃权率 ≤30% 前缀配额与选择性报告保留。SystemConfig.calibration 消融开关，G 基线关闭保纯度。合成过自信数据 ECE 0.275→0.0096（tests/test_calibration.py，非框架证据）。
+- 多目标仲裁增量 13 已落地（O1 裁决草案 docs/o1-arbitration-draft.md，待冻结）：硬约束（保命模式/安全层能量下限/干预预算/不可逆清单）排序前过滤、不可行者目标再优不入选；信息增益/覆盖新颖度/稳态收益/代价四维需求账本非支配排序，被支配者永不入选；仅前沿内按探索幅度 a=clamp(余量/0.5,0,1) 插值偏好（余粮足偏信息+覆盖、余粮紧偏稳态收益+低代价），完整账本进 步记录。SystemConfig.pareto_arbitration=False 消融回退标量加权（硬过滤仍先行）；E/G 基线不走仲裁。诚实标注：前沿内仍含价值判断（系数 0.65/0.35、MARGIN_FULL=0.5、稳态收益折算率 0.10 均为代码层约定待冻结）、稳态收益维与信息/代价相关非独立证据、候选同质时前沿可很大（冒烟首步 13/13）Pareto 约束力弱、亲和/能力目标与长期冲突触发诊断未实现，O1 未关闭；仲裁贡献须 C 对 C-标量消融判定，不预设有效（tests/test_pareto_arbitration.py）。
 - 社会学习仅接口与信任权重更新；心智理论、共同注意未实现。
 - B-oracle 为占位（只观察），不访问封存集；须由独立保管方提供。
 - 评估金标准场景集已建立（golden/，70 场景 A42/B12/C8/D8，manifest 哈希登记、期望归因门控、70/70 全过；规格 docs/golden-spec.md 来源 Mlin，[待冻结] 配比/纪律/门控未经双方冻结；A 组难度真值标注；R3 悬空（A-R3-05）与被压可推（A-R3-06）两处环境偏差已按 env_bug_fix 修复：被压者（上方压载且下方被支撑）push 非法扣 1 状态不变、底层支撑者可移且失去支撑者链式落至支撑或地面，期望变更归因见 golden/CHANGELOG.md golden-v1.1）。全过非泛化证据。
@@ -283,7 +287,10 @@ python3 decision.py --verify-manifest       # 核验冻结哈希清单
 第 12 节前置状态（增量6，2026-12-23）：BF01、金标准集、判定脚本与冻结哈希清单已实现（decision.py 读归档 JSON 输出六维判定/证伪冲突矩阵/消融，缺失维度明示 not_available；freeze-manifest.json 登记协议/环境/指标/判定脚本/金标准 manifest 哈希，sealed_combo_hash 为 null 明示未登记）；剩余仅 R8/封存集独立保管方与组合哈希一项未关闭，正式仿真仍须报规模等 WL 确认。协议 v1.3 草案已起草（第 7 节冲突矩阵、倒塌触发口径、sd_ref 逐指标冻结要求），待 Navi/WL 批准。
 
 开放问题在代码中的位置（规格 9.7）：
-- O1 多目标仲裁：modules.IntrinsicMotivation 固定权重处 TODO。
+- O1 多目标仲裁：增量 13 裁决草案已落地（modules.IntrinsicMotivation
+  四维需求账本 Pareto 前沿选择、硬约束先行、余量决定探索幅度、
+  消融回退标量；docs/o1-arbitration-draft.md 待冻结）。仅仲裁已实现
+  的四探索目标，亲和/能力目标与长期冲突触发诊断未实现，O1 未关闭。
 - O2 残差归因可辨识性：modules.StructuralPlasticity.diagnose 处 TODO。
 - O3 干预一致性：modules.StructuralCausalModel 类注释 TODO。
 

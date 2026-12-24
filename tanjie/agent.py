@@ -52,6 +52,11 @@ class SystemConfig:
     # 阈值在校准后空间判定；False 为消融关闭（恒等映射、
     # 原始置信度判定）。G 启发式基线关闭（基线纯度）。
     calibration: bool = True
+    # 多目标仲裁（增量 13，O1 裁决草案 docs/o1-arbitration-draft.md）：
+    # True 为四维需求账本 Pareto 前沿选择（硬约束先行、余量决定
+    # 探索幅度）；False 为消融回退标量加权（原 score 口径，硬约束
+    # 过滤仍先行）。E 随机/G 贪心不走内在动机选择，不受影响。
+    pareto_arbitration: bool = True
     pretrain_samples: int = 0       # B-vis：10000（协议第 3 节），冒烟可调小
     frozen_topology: bool = False
     placeholder: bool = False       # B-oracle 仅参照占位
@@ -68,7 +73,8 @@ class TanjieAgent:
         self.intrinsic = M.IntrinsicMotivation(
             enabled=config.intrinsic_motivation,
             w_coverage=config.coverage_weight
-            if config.coverage_exploration else 0.0)
+            if config.coverage_exploration else 0.0,
+            pareto_arbitration=config.pareto_arbitration)
         self.coverage = M.CoverageTracker(
             enabled=config.coverage_exploration)
         self.scm = M.StructuralCausalModel(
@@ -368,19 +374,39 @@ class TanjieAgent:
             record.update({"action": {"type": "wait"}, "cost": cost, "done": done,
                            "step_feedback": feedback.to_dict()})
             return finish(new_obs, trace + ["ABSTAIN", "EVALUATE"])
+        arbitration = None
         if self.config.random_intervention:
             proposal = self.rng.choice(candidates)  # E：干预均匀随机（协议第 3 节）
         elif self.config.greedy_info_gain:
             proposal = max(candidates,
                            key=lambda c: c.expected_information_gain / max(c.expected_cost, 1e-9))
         elif self.intrinsic.enabled:
-            proposal = max(candidates, key=lambda c: self.intrinsic.score(c, homeo["margin"]))
+            # 多目标仲裁（增量 13，O1 裁决草案）：硬约束逐候选
+            # 先行过滤（安全层 violation 纯判定），再 Pareto 前沿
+            # 选择或标量消融；完整需求账本进 步记录留档。
+            arbitration = self.intrinsic.select(
+                candidates, homeo,
+                energy_budget=obs.interoceptive.energy_budget
+                if obs.interoceptive else 1000.0,
+                feasible=lambda c: self.safety.violation(
+                    c, obs, interface.interventions_used,
+                    MAX_INTERVENTIONS))
+            proposal = arbitration.proposal
+            record["arbitration"] = arbitration.to_dict()
         else:
             proposal = candidates[0]
-        # 安全约束检查（规格 3.9）
-        ok, reason = self.safety.check(proposal, obs, interface.interventions_used,
-                                       MAX_INTERVENTIONS)
+        # 安全约束检查（规格 3.9）：仲裁路径选中者已过同一硬约束
+        # 过滤，此处收费复核为纵深防御；无可行候选（proposal 为
+        # None）或保命模式整步弃权，不退而求其次选不可行者。
+        if proposal is None:
+            ok, reason = False, arbitration.reason
+        else:
+            ok, reason = self.safety.check(
+                proposal, obs, interface.interventions_used,
+                MAX_INTERVENTIONS)
         if not ok or homeo["survival_mode"]:
+            if homeo["survival_mode"] and reason == "ok":
+                reason = "survival_mode"
             trace.append("ABSTAIN")
             planning_compute = self.total_compute_energy() - step_mark
             new_obs, cost, done, feedback = interface.step(

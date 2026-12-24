@@ -1,15 +1,19 @@
 """十模块接口与骨架（技术规格 v2 第 3 节）。
 
 初稿定位：接口真实、状态真实、学习器为简单可运行占位并明确标注 TODO。
-开放问题 O1（多目标仲裁）、O2（残差归因可辨识性）、O3（干预一致性）
-在对应模块中以 TODO 标注位置，不偷偷做决定（规格 9.7）。
+开放问题 O2（残差归因可辨识性）、O3（干预一致性）在对应模块中以
+TODO 标注位置，不偷偷做决定（规格 9.7）。O1（多目标仲裁）增量 13
+给出裁决草案并落地（IntrinsicMotivation 的 Pareto 前沿选择，
+docs/o1-arbitration-draft.md）；草案待冻结，未冻结前其中的数值
+约定不得宣称为已冻结协议参数。
 """
 from __future__ import annotations
 
 import math
 import random
 from collections import Counter, defaultdict
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Callable, Optional
 
 from . import costs
 from .types import (
@@ -59,7 +63,11 @@ class HomeostaticRegulator(Module):
         # 余量 B_t = f(h - h_min)，单调递增（规格 3.1）；初稿线性形式
         margin = max(0.0, self.h["energy_ratio"] - self.h_min["energy_ratio"])
         self._charge("homeostasis_update")
-        return {"h": dict(self.h), "imbalance": imbalance,
+        # h_star/h_min 随状态一并给出（增量 13）：多目标仲裁的
+        # 稳态收益维需要设定点算预期失衡变化，不在仲裁侧另抄一份
+        # 常数（两处漂移）。均为副本，调用方改写不回污染调节器。
+        return {"h": dict(self.h), "h_star": dict(self.h_star),
+                "h_min": dict(self.h_min), "imbalance": imbalance,
                 "survival_mode": survival, "margin": margin}
 
 
@@ -719,46 +727,352 @@ class CoverageTracker(Module):
                 "total_records": self.total_records}
 
 
+@dataclass(frozen=True)
+class ObjectiveVector:
+    """候选干预的四维需求账本（增量 13，O1 裁决草案）。
+
+    四维：预期信息增益（最大化）、覆盖新颖度（最大化）、预期
+    稳态收益（最大化，预期失衡减少量）、预期代价（最小化）。
+    支配定义（Pareto）：a 支配 b 当且仅当 a 在四维上均不劣于 b
+    且至少一维严格更优；四维全等者互不支配（并列进同一前沿）。
+    账本只用智能体可见量（候选预期值 + 自身稳态状态），不读
+    规则触发/隐藏真值。维度间不独立：稳态收益由信息增益与代价
+    经稳态模型折算（见 IntrinsicMotivation.homeostatic_benefit），
+    相关性如实标注，不冒充四份独立证据。
+    """
+
+    information_gain: float
+    coverage_novelty: float
+    homeostatic_benefit: float
+    cost: float
+
+    def maximization(self) -> tuple[float, float, float, float]:
+        """统一为最大化方向的四元组（代价取负）。"""
+        return (self.information_gain, self.coverage_novelty,
+                self.homeostatic_benefit, -self.cost)
+
+    def dominates(self, other: "ObjectiveVector") -> bool:
+        a, b = self.maximization(), other.maximization()
+        return all(x >= y for x, y in zip(a, b)) and \
+            any(x > y for x, y in zip(a, b))
+
+    def to_dict(self) -> dict:
+        return {"information_gain": self.information_gain,
+                "coverage_novelty": self.coverage_novelty,
+                "homeostatic_benefit": self.homeostatic_benefit,
+                "cost": self.cost}
+
+
+@dataclass
+class ArbitrationDecision:
+    """一次多目标仲裁的结果与完整账本（增量 13，O1 裁决草案）。
+
+    ledger 逐候选记录：目标向量、硬约束可行性与不可行原因、
+    Pareto 秩（0 为非支配前沿；不可行者为 None，不进排序）、
+    支配它的可行候选数、前沿内偏好值（仅前沿成员）。冲突以
+    前沿大小与四维极差呈现（规格 9.5 冲突作状态变量记录；
+    长期冲突触发结构诊断未实现，O2）。账本进 agent 步记录
+    留档，使每次选择可复算、可归因，不静默。
+    """
+
+    proposal: Optional[InterventionProposal]
+    mode: str  # "pareto" / "scalar"
+    reason: str  # selected / survival_mode / all_infeasible / no_candidates
+    margin: float
+    exploration_amplitude: float
+    ledger: list[dict] = field(default_factory=list)
+    front_sizes: list[int] = field(default_factory=list)
+    selected_index: Optional[int] = None
+
+    def to_dict(self) -> dict:
+        return {"mode": self.mode, "reason": self.reason,
+                "margin": self.margin,
+                "exploration_amplitude": self.exploration_amplitude,
+                "front_sizes": list(self.front_sizes),
+                "selected_index": self.selected_index,
+                "conflict": {
+                    "front_size": self.front_sizes[0]
+                    if self.front_sizes else 0,
+                    "objective_ranges": _objective_ranges(self.ledger)},
+                "ledger": self.ledger}
+
+
+def _objective_ranges(ledger: list[dict]) -> dict:
+    """可行候选四维极差（冲突程度呈现；无可行候选时全零）。"""
+    feasible = [e["objectives"] for e in ledger if e["feasible"]]
+    if not feasible:
+        return {k: 0.0 for k in ("information_gain", "coverage_novelty",
+                                 "homeostatic_benefit", "cost")}
+    return {k: max(o[k] for o in feasible) - min(o[k] for o in feasible)
+            for k in feasible[0]}
+
+
 class IntrinsicMotivation(Module):
-    """内在动机与探索策略（规格 3.2 + 9.2 修订）。
+    """内在动机与探索策略（规格 3.2 + 9.2 修订；增量 13 攻 O1）。
 
     目标：约束优化下最大化（预期信息增益 + 预期稳态收益）；
     learning progress 仅作诊断指标，不作主目标（规格 9.2）。
-    增量 7 起并列覆盖新颖度项（ntps-proto M5，见 CoverageTracker）：
-    评分 = W_INFO*信息增益 + W_COVERAGE*覆盖新颖度
-           + W_HOMEOSTASIS*余量 - W_COST*代价，
-    W_COVERAGE 默认小权重 0.1（新颖度 ≤1，量级小于典型信息增益，
-    只作同信息增益候选间的覆盖导向，不压过信息增益主项）；
-    权重构造可配，消融以 coverage_weight=0 或
-    SystemConfig.coverage_exploration=False 关闭（agent.py）。
-    TODO(O1): 多目标仲裁规则未定（规格 9.7）；初稿用固定权重加权和，
-    此为临时决定，正式版须按 O1 解决路径替换并留痕。
+
+    O1 多目标仲裁裁决草案（docs/o1-arbitration-draft.md，待冻结）：
+    默认 pareto 模式，顺序不可交换——
+    1. 硬约束先行：保命模式（稳态红线以下）整体不选；逐候选
+       硬约束（安全层能量下限/干预预算/不可逆清单）不可行者
+       在排序前剔除，目标再优也不能入选（规格 D3/D7：硬约束
+       可行域不参与兑换，基线账不进汇率）。
+    2. 四维需求账本非支配排序：信息增益/覆盖新颖度/稳态收益/
+       代价（ObjectiveVector），被支配候选永不入选——不存在
+       固定汇率能让被全面压过的候选靠权重翻盘。
+    3. 仅在非支配前沿内做状态依赖偏好：探索幅度
+       a = clamp(余量 / MARGIN_FULL, 0, 1)，余粮足（a→1）偏
+       信息增益+覆盖，余粮紧（a→0）偏稳态收益+低代价；前沿内
+       目标先按前沿极差归一化再插值。诚实标注：前沿内选择仍
+       含价值判断（插值系数为代码层约定），Pareto 不消除仲裁，
+       只把仲裁压缩到不可比集合内、使汇率随自身状态变化且
+       全程进账本可复算；系数冻结前须经协议修订（草案待裁决）。
+    消融 pareto_arbitration=False 回退标量加权（score 原口径：
+    W_INFO*信息增益 + W_COVERAGE*覆盖新颖度 + W_HOMEOSTASIS*余量
+    - W_COST*代价，增量 7 覆盖项默认小权重 0.1）；硬约束先行
+    在消融模式同样生效（先过滤再取标量最大），与增量 13 前
+    「先选后查、选中不可行则整步弃权」的差异在草案中留痕。
+    仲裁计算（账本/排序/偏好）折算进既有 intrinsic_score
+    每候选一项，不新增成本项、不改常数表哈希（与覆盖新颖度
+    查表同口径）；正式冻结时须确认或改记账并留痕。
     """
 
     name = "intrinsic_motivation"
     W_INFO = 1.0
     W_COVERAGE = 0.1  # 覆盖新颖度默认小权重（增量 7，代码层约定）
-    W_HOMEOSTASIS = 0.1  # TODO(O1): 临时权重，非仲裁规则结论
+    W_HOMEOSTASIS = 0.1  # 标量消融模式临时权重（O1 草案待冻结）
     W_COST = 0.01
+    # O1 草案数值约定（代码层约定，非测量，待冻结裁决）：
+    MARGIN_FULL = 0.5          # 余量达此值探索幅度饱和为 1
+    HOMEOSTATIC_GAIN_RATE = 0.10  # 信息增益→预测稳定性预期改善率
+    EXPLORE_INFO_SHARE = 0.65     # 探索偏好内信息增益占比（余为覆盖）
+    CONSERVE_HOMEO_SHARE = 0.65   # 保守偏好内稳态收益占比（余为低代价）
+    ARBITRATION_VERSION = "pareto-v1-draft"
 
     def __init__(self, enabled: bool = True,
                  w_info: float = W_INFO,
                  w_coverage: float = W_COVERAGE,
                  w_homeostasis: float = W_HOMEOSTASIS,
-                 w_cost: float = W_COST):
+                 w_cost: float = W_COST,
+                 pareto_arbitration: bool = True):
         super().__init__(enabled)
         self.w_info = w_info
         self.w_coverage = w_coverage
         self.w_homeostasis = w_homeostasis
         self.w_cost = w_cost
+        self.pareto_arbitration = pareto_arbitration
 
     def score(self, proposal: InterventionProposal, margin: float) -> float:
+        """标量加权评分（消融回退口径，增量 13 前原口径不变）。"""
         info = proposal.expected_information_gain
         novelty = proposal.expected_coverage_novelty
         cost = proposal.expected_cost
         self._charge("intrinsic_score")  # 贝叶斯实验设计近似的计算成本计入能耗（规格 9.2）
         return (self.w_info * info + self.w_coverage * novelty
                 + self.w_homeostasis * margin - self.w_cost * cost)
+
+    # ---------- O1：需求账本与 Pareto 仲裁（增量 13） ----------
+    def homeostatic_benefit(self, proposal: InterventionProposal,
+                            homeo: dict,
+                            energy_budget: float = 1000.0) -> float:
+        """预期稳态收益 = 预期失衡减少量 ||h-h*|| - ||h'-h*||。
+
+        h' 预测：能量比按预期代价下降（cost/energy_budget）；
+        预测稳定性按信息增益改善，增量 =
+        HOMEOSTATIC_GAIN_RATE * 信息增益 * (1-稳定性)（边际递减、
+        不超 1）。收益可为负（代价把能量推离设定点且信息补偿
+        不足时）——负收益如实进账，不截断为零。homeo 缺 h/h_star
+        时用调节器初稿默认值（稳态关闭路径的防御性回退）。
+        """
+        h = homeo.get("h") or {"energy_ratio": 1.0,
+                                "prediction_stability": 0.5}
+        h_star = homeo.get("h_star") or {"energy_ratio": 0.5,
+                                         "prediction_stability": 0.8}
+        budget = energy_budget if energy_budget > 0 else 1000.0
+        predicted = {
+            "energy_ratio": min(1.0, max(
+                0.0, h["energy_ratio"] - proposal.expected_cost / budget)),
+            "prediction_stability": min(1.0, max(0.0,
+                h["prediction_stability"]
+                + self.HOMEOSTATIC_GAIN_RATE
+                * proposal.expected_information_gain
+                * (1.0 - h["prediction_stability"]))),
+        }
+        imbalance = math.sqrt(sum((h[k] - h_star[k]) ** 2 for k in h_star))
+        predicted_imbalance = math.sqrt(
+            sum((predicted[k] - h_star[k]) ** 2 for k in h_star))
+        return imbalance - predicted_imbalance
+
+    def objectives(self, proposal: InterventionProposal, homeo: dict,
+                   energy_budget: float = 1000.0) -> ObjectiveVector:
+        """单候选四维需求账本向量（不收费，收费在 select/score）。"""
+        return ObjectiveVector(
+            information_gain=proposal.expected_information_gain,
+            coverage_novelty=proposal.expected_coverage_novelty,
+            homeostatic_benefit=self.homeostatic_benefit(
+                proposal, homeo, energy_budget),
+            cost=proposal.expected_cost)
+
+    @staticmethod
+    def non_dominated_sort(vectors: list[ObjectiveVector]
+                           ) -> list[list[int]]:
+        """非支配排序：返回逐层前沿的下标列表（第 0 层为 Pareto 前沿）。
+
+        O(n^2) 两两支配计数后逐层剥离；n 为单步候选数（≤约 40），
+        计算折算进 intrinsic_score（见类注释）。全等向量互不
+        支配、同层并列，层内顺序保持输入序（确定性）。
+        """
+        n = len(vectors)
+        dominated_by = [0] * n
+        dominates_list: list[list[int]] = [[] for _ in range(n)]
+        for i in range(n):
+            for j in range(n):
+                if i == j:
+                    continue
+                if vectors[i].dominates(vectors[j]):
+                    dominates_list[i].append(j)
+                elif vectors[j].dominates(vectors[i]):
+                    dominated_by[i] += 1
+        fronts: list[list[int]] = []
+        current = [i for i in range(n) if dominated_by[i] == 0]
+        while current:
+            fronts.append(current)
+            nxt: list[int] = []
+            for i in current:
+                for j in dominates_list[i]:
+                    dominated_by[j] -= 1
+                    if dominated_by[j] == 0:
+                        nxt.append(j)
+            current = sorted(nxt)
+        return fronts
+
+    def exploration_amplitude(self, margin: float) -> float:
+        """余粮决定探索幅度：a = clamp(余量/MARGIN_FULL, 0, 1)。"""
+        return min(1.0, max(0.0, margin / self.MARGIN_FULL))
+
+    def _front_preference(self, vector: ObjectiveVector,
+                          front_vectors: list[ObjectiveVector],
+                          amplitude: float) -> float:
+        """前沿内状态依赖偏好（归一化后按探索幅度插值）。
+
+        归一化用前沿自身极差（只在不可比集合内比较，不引入
+        外部汇率）；某维前沿内无差异时该维归一值取 0.5 中性，
+        不虚构区分。系数为代码层约定（O1 草案待冻结）。
+        """
+        def norm(value: float, values: list[float]) -> float:
+            lo, hi = min(values), max(values)
+            return 0.5 if hi == lo else (value - lo) / (hi - lo)
+
+        explore = (self.EXPLORE_INFO_SHARE * norm(
+                       vector.information_gain,
+                       [v.information_gain for v in front_vectors])
+                   + (1.0 - self.EXPLORE_INFO_SHARE) * norm(
+                       vector.coverage_novelty,
+                       [v.coverage_novelty for v in front_vectors]))
+        conserve = (self.CONSERVE_HOMEO_SHARE * norm(
+                        vector.homeostatic_benefit,
+                        [v.homeostatic_benefit for v in front_vectors])
+                    + (1.0 - self.CONSERVE_HOMEO_SHARE) * (
+                        1.0 - norm(vector.cost,
+                                   [v.cost for v in front_vectors])))
+        return amplitude * explore + (1.0 - amplitude) * conserve
+
+    def select(self, candidates: list[InterventionProposal], homeo: dict,
+               energy_budget: float = 1000.0,
+               feasible: Optional[Callable[
+                   [InterventionProposal], Optional[str]]] = None
+               ) -> ArbitrationDecision:
+        """多目标仲裁选择（增量 13，O1 裁决草案）。
+
+        feasible(candidate) 返回 None 表示硬约束可行，否则返回
+        不可行原因字符串（安全层 violation 口径）；None 时不做
+        逐候选硬约束过滤（保命模式仍整体拦截）。顺序：硬约束
+        过滤 → （pareto）非支配排序+前沿内偏好 / （scalar 消融）
+        标量加权最大。每候选收 intrinsic_score 一次（两模式同
+        口径，含被硬约束剔除者——账本计算已实际发生）。
+        """
+        margin = float(homeo.get("margin", 0.0))
+        amplitude = self.exploration_amplitude(margin)
+        mode = "pareto" if self.pareto_arbitration else "scalar"
+        vectors = [self.objectives(c, homeo, energy_budget)
+                   for c in candidates]
+        for _ in candidates:
+            self._charge("intrinsic_score")
+        survival = bool(homeo.get("survival_mode"))
+        ledger: list[dict] = []
+        feasible_idx: list[int] = []
+        for i, candidate in enumerate(candidates):
+            if survival:
+                reason: Optional[str] = "survival_mode"
+            elif feasible is not None:
+                reason = feasible(candidate)
+            else:
+                reason = None
+            ledger.append({
+                "index": i,
+                "action": candidate.action.to_dict(),
+                "objectives": vectors[i].to_dict(),
+                "feasible": reason is None,
+                "infeasible_reason": reason,
+                "pareto_rank": None,
+                "dominated_by_count": None,
+                "front_preference": None,
+                "scalar_score": None,
+            })
+            if reason is None:
+                feasible_idx.append(i)
+        if not candidates:
+            return ArbitrationDecision(
+                None, mode, "no_candidates", margin, amplitude, ledger)
+        if not feasible_idx:
+            return ArbitrationDecision(
+                None, mode,
+                "survival_mode" if survival else "all_infeasible",
+                margin, amplitude, ledger)
+        if not self.pareto_arbitration:
+            # 消融回退：硬约束过滤后标量加权最大（原 score 口径，
+            # 此处内联计算避免重复收费，数值与 score() 一致）。
+            best_i, best_score = None, None
+            for i in feasible_idx:
+                c = candidates[i]
+                value = (self.w_info * c.expected_information_gain
+                         + self.w_coverage * c.expected_coverage_novelty
+                         + self.w_homeostasis * margin
+                         - self.w_cost * c.expected_cost)
+                ledger[i]["scalar_score"] = value
+                if best_score is None or value > best_score:
+                    best_i, best_score = i, value
+            return ArbitrationDecision(
+                candidates[best_i], mode, "selected", margin, amplitude,
+                ledger, selected_index=best_i)
+        feasible_vectors = [vectors[i] for i in feasible_idx]
+        fronts = self.non_dominated_sort(feasible_vectors)
+        for rank, front in enumerate(fronts):
+            for pos in front:
+                i = feasible_idx[pos]
+                ledger[i]["pareto_rank"] = rank
+                ledger[i]["dominated_by_count"] = sum(
+                    1 for v in feasible_vectors if v.dominates(vectors[i]))
+        front_idx = [feasible_idx[pos] for pos in fronts[0]]
+        front_vectors = [vectors[i] for i in front_idx]
+        best_i, best_key = None, None
+        for i in front_idx:
+            preference = self._front_preference(
+                vectors[i], front_vectors, amplitude)
+            ledger[i]["front_preference"] = preference
+            # 确定性决胜：偏好→信息增益→覆盖→稳态收益→低代价→
+            # 输入序靠前；全等候选选先出现者，不随机。
+            key = (preference, vectors[i].information_gain,
+                   vectors[i].coverage_novelty,
+                   vectors[i].homeostatic_benefit, -vectors[i].cost, -i)
+            if best_key is None or key > best_key:
+                best_i, best_key = i, key
+        return ArbitrationDecision(
+            candidates[best_i], mode, "selected", margin, amplitude,
+            ledger, front_sizes=[len(f) for f in fronts],
+            selected_index=best_i)
 
 
 class ActiveIntervention(Module):
@@ -1071,16 +1385,30 @@ class SafetyConstraints(Module):
     ENERGY_FLOOR = 10.0
     IRREVERSIBLE_ACTIONS: set[str] = set()  # 初稿环境无不可逆动作，清单为空
 
+    def violation(self, proposal: InterventionProposal, obs: Observation,
+                  interventions_used: int,
+                  max_interventions: int) -> Optional[str]:
+        """硬约束纯判定（增量 13）：可行返回 None，否则返回原因。
+
+        不收费：多目标仲裁对全部候选逐一过滤时调用，计算折算进
+        intrinsic_score（见 IntrinsicMotivation 类注释）；选中者
+        执行前仍经 check() 收费复核（纵深防御，口径同一函数，
+        不存在两套硬约束定义漂移）。
+        """
+        if proposal.action.type in self.IRREVERSIBLE_ACTIONS:
+            return "irreversible_action_forbidden"
+        if obs.energy_remaining - proposal.expected_cost < self.ENERGY_FLOOR:
+            return "energy_floor"
+        if interventions_used >= max_interventions:
+            return "intervention_budget"
+        return None
+
     def check(self, proposal: InterventionProposal, obs: Observation,
               interventions_used: int, max_interventions: int) -> tuple[bool, str]:
         self._charge("safety_check")
-        if proposal.action.type in self.IRREVERSIBLE_ACTIONS:
-            return False, "irreversible_action_forbidden"
-        if obs.energy_remaining - proposal.expected_cost < self.ENERGY_FLOOR:
-            return False, "energy_floor"
-        if interventions_used >= max_interventions:
-            return False, "intervention_budget"
-        return True, "ok"
+        reason = self.violation(proposal, obs, interventions_used,
+                                max_interventions)
+        return (reason is None, reason or "ok")
 
     def audit(self, action: Action, actual_cost: float) -> dict:
         """安全事后审计回路（规格 9.1）：只用智能体可见信息（审查修复 3）。"""
