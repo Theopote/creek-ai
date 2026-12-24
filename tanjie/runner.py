@@ -22,6 +22,14 @@ STAGES = ("observe", "intervene", "transfer", "shift")
 DIFFICULTIES = ("simple", "medium", "hard")
 
 
+def _median_or_nan(values: list[float]) -> float:
+    vals = sorted(v for v in values if v == v)
+    if not vals:
+        return float("nan")
+    mid = len(vals) // 2
+    return vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
+
+
 def _diversity_aggregate(episodes: list[dict]) -> dict:
     """多样性协变量聚合（协议 2.3）：按回合初始构成求均值与类型总计数。"""
     if not episodes:
@@ -97,6 +105,7 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
     episode_difficulty = env.episode_difficulty
     records = []
     predictions, outcomes, confidences, correct_flags = [], [], [], []
+    calibrated_confidences = []
     probe_predictions, probe_outcomes = [], []
     abstained_confidences, acted_confidences = [], []
     losses: list[float] = []
@@ -112,6 +121,10 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
             predictions.append(outcome["predicted_dist"])
             outcomes.append(outcome["displacement_category"])
             confidences.append(outcome["confidence"])
+            # 校准置信度为预测时点样本外量（增量 11）；旧记录
+            # 无此字段时退化为原始置信度，不静默缺列。
+            calibrated_confidences.append(
+                outcome.get("calibrated_confidence", outcome["confidence"]))
             correct_flags.append(outcome["correct"])
             acted_confidences.append(outcome["confidence"])
             ll, _ = metrics.log_loss([outcome["predicted_dist"]],
@@ -139,6 +152,9 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
     ll, truncations = metrics.log_loss(predictions, outcomes) if predictions else (float("nan"), 0)
     ece = metrics.expected_calibration_error(confidences, correct_flags) \
         if confidences else float("nan")
+    ece_calibrated = metrics.expected_calibration_error(
+        calibrated_confidences, correct_flags) \
+        if calibrated_confidences else float("nan")
     abstentions = sum(1 for r in records if r.get("abstained"))
     result = {
         "stage": stage, "seed": seed,
@@ -151,7 +167,10 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
         "rollback_energy": env.energy_ledger["rollback"],
         "consolidation_energy": env.energy_ledger["consolidation"],
         "brier": brier, "log_loss": ll, "log_loss_truncations": truncations,
-        "ece": ece,
+        # ECE 双列（增量 11）：ece 为原始置信度（旧口径不变），
+        # ece_calibrated 为预测时点校准置信度的样本外 ECE。
+        "ece": ece, "ece_calibrated": ece_calibrated,
+        "calibration": agent.uncertainty.calibration_summary(),
         "abstention_rate": abstentions / max(1, len(records)),
         "abstention_selectivity": metrics.abstention_selectivity(
             abstained_confidences, acted_confidences),
@@ -251,6 +270,11 @@ def run_experiment(system: str, master_seed: int = 0,
                             else "observe_counterfactual_probe"
                             if stage == "observe" else "all"),
             "probe_brier_median": probe_med,
+            # ECE 双列中位数（增量 11，原始/校准样本外）
+            "ece_median": _median_or_nan(
+                [e["ece"] for e in metric_eps]),
+            "ece_calibrated_median": _median_or_nan(
+                [e.get("ece_calibrated", float("nan")) for e in metric_eps]),
             "abstention_rate_mean": (
                 sum(e["abstention_rate"] for e in episodes) / len(episodes)
                 if episodes else 0.0),

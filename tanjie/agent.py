@@ -48,6 +48,10 @@ class SystemConfig:
     # G 启发式基线关闭（基线纯度，systems.py）；F 拓扑冻结但
     # 后验属参数/状态更新，保留。
     hidden_posterior: bool = True
+    # 频率校准（增量 11）：Platt 校准 top-label 置信度，弃权
+    # 阈值在校准后空间判定；False 为消融关闭（恒等映射、
+    # 原始置信度判定）。G 启发式基线关闭（基线纯度）。
+    calibration: bool = True
     pretrain_samples: int = 0       # B-vis：10000（协议第 3 节），冒烟可调小
     frozen_topology: bool = False
     placeholder: bool = False       # B-oracle 仅参照占位
@@ -74,7 +78,8 @@ class TanjieAgent:
             enabled=config.structural_plasticity and not config.frozen_topology)
         self.episodic = M.EpisodicMemory()
         self.semantic = M.SemanticMemory()
-        self.uncertainty = M.UncertaintyEstimator()
+        self.uncertainty = M.UncertaintyEstimator(
+            calibration_enabled=config.calibration)
         self.evaluation = M.EvaluationHarness()
         self.safety = M.SafetyConstraints()
         self.social = M.SocialLearningInterface()
@@ -385,9 +390,17 @@ class TanjieAgent:
                            "step_feedback": feedback.to_dict(),
                            "abstain_reason": reason})
             return finish(new_obs, trace + ["EVALUATE"])
-        # 不确定性弃权（审查修复第 6 条）：置信度低于阈值且配额允许
+        # 不确定性弃权（审查修复第 6 条）：置信度低于阈值且配额允许；
+        # 增量 11 起阈值在校准后空间判定，校准置信度在预测时点
+        # （结果登记前）计算，样本外口径进留档双列。
         dist = proposal.predicted_distribution.displacement_dist
         confidence = max(dist.values())
+        calibrated_confidence = \
+            self.uncertainty.calibrate_confidence(confidence)
+        calibration_version_at_prediction = \
+            self.uncertainty.calibration_version
+        proposal.predicted_distribution.calibration_version = \
+            calibration_version_at_prediction
         if self.uncertainty.enabled and self.uncertainty.should_abstain(dist) \
                 and self._abstention_allowed():
             trace.append("ABSTAIN")
@@ -401,6 +414,8 @@ class TanjieAgent:
                            "abstained": True,
                            "abstain_reason": "uncertainty",
                            "abstain_confidence": confidence,
+                           "abstain_calibrated_confidence":
+                               calibrated_confidence,
                            "abstain_predicted_dist": dist})
             return finish(new_obs, trace + ["EVALUATE"])
 
@@ -448,7 +463,12 @@ class TanjieAgent:
             self.uncertainty.record_outcome(confidence, correct)
             record["outcome"] = {"displacement_category": cat,
                                  "predicted_dist": dist,
-                                 "confidence": confidence, "correct": correct,
+                                 "confidence": confidence,
+                                 "calibrated_confidence":
+                                     calibrated_confidence,
+                                 "calibration_version":
+                                     calibration_version_at_prediction,
+                                 "correct": correct,
                                  "linked_visible": learned["linked"]}
             if learned.get("hidden_posterior") is not None:
                 # 后验剖面摘要进留档（增量 9）：智能体内部状态呈现，

@@ -98,7 +98,7 @@ artifacts/        冒烟运行留档 JSON（审计/预测登记/种子清单/失
 | 主动干预与实验设计 | modules.ActiveIntervention | 候选生成、信息增益/代价比 | 真实 |
 | 结构可塑性 | modules.StructuralPlasticity | 诊断→沙盒留出验证→提交/回滚计费 | 启发式诊断占位（O2）；沙盒为真实留出比较；候选结构仅一种条件节点 |
 | 情景/语义记忆 | modules.Episodic/SemanticMemory | 事件四元组、重放巩固 | 真实骨架；保留策略占位 |
-| 不确定性与校准 | modules.UncertaintyEstimator | epistemic/aleatoric 分解、弃权 | 近似分解占位；弃权阈值可触发、率上限强制；未做频率校准 |
+| 不确定性与校准 | modules.UncertaintyEstimator | epistemic/aleatoric 分解、Platt 频率校准、弃权 | 近似分解占位；校准增量 11（见下）；弃权阈值在校准后空间判定、率上限强制 |
 | 评估与回归测试 | modules.EvaluationHarness | 结构提交门控、失败留档 | 门控真实；金标准集见 golden/（评估方资产，智能体不引用） |
 | 安全约束层 | modules.SafetyConstraints | 硬约束检查、事后审计 | 能量下限/预算真实；红线待定 |
 | 社会学习接口 | modules.SocialLearningInterface | 借入模型、信任权重 | 接口占位；心智理论未实现 |
@@ -155,7 +155,14 @@ python3 decision.py --verify-manifest       # 核验冻结哈希清单
    配置哈希 12dadc48…，与 v1.2 冻结/v1.3 草案所载旧表哈希
    249ba2ce… 不一致）：**常数变更须协议修订整表重新冻结**
    （附录草案 docs/protocol-v1.4-appendix-draft.md），未冻结前
-   新表仅为代码层约定、不得宣称已冻结协议参数。计算/回滚（20+计算）/
+   新表仅为代码层约定、不得宣称已冻结协议参数。v2 与 v1
+   （compute-costs-v1-2026-12-23）差异归因：仅新增
+   hidden_posterior_per_hypothesis 一项，其余 12 项数值未变；
+   但 v1 时期隐藏枚举成本平价并入 scm_update、v2 起按假设数
+   单列，故**旧冒烟能量列（总能量/计算能量/步均成本）与 v2
+   口径不可直接比较**，跨版本比较须注明常数表版本与哈希。
+   增量 11 校准拟合成本折算进既有 uncertainty_decompose 项，
+   不新增常数、不再升版。计算/回滚（20+计算）/
    巩固全部经窄接口记入环境总账四分类（动作+计算+回滚+巩固）
    并参与回合内预算强制，超限与动作超限同等处理。干预配额
    耗尽后智能体不再规划烧计算；D 空转计费仍可致预算违规
@@ -209,7 +216,7 @@ python3 decision.py --verify-manifest       # 核验冻结哈希清单
 占位实现（接口真实、内部简化）：
 - SCM 为计数型位移/联动学习器 + 隐藏类别后验剖面（增量 9：均匀先验、联动/锚点观测更新、干预预测后验混合、SystemConfig.hidden_posterior 消融开关、G 基线关闭；仅联动证据只定相对划分、边际不虚假集中，绝对标签由锚点定义、与环境真值可能互换但预测混合不变；epsilon=0.10 为代码层约定未经失配校准）。仍无一般因果发现、潜状态层仅此一维隐藏类别（规格 D1 混合表征未完整实现），后验未经嵌套零模型/失配校准不得作判定依据（O2/M6b/M6c）。
 - 结构可塑性诊断后验为启发式占位；候选结构仅一种条件节点（displacement_by_mass），沙盒为真实留出验证。
-- 不确定性分解为样本量衰减近似，未做频率校准（calibration_version=uncalibrated-v0）；弃权阈值 0.55 已写入协议 v1.1 冻结（6.5）。
+- 不确定性分解为样本量衰减近似；频率校准增量 11 已落地（Platt scaling 校准 top-label 置信度，calibration_version=platt-v1；选 Platt 不选等距回归：在线样本小、等距分箱样本饥饿易过拟合，Platt 2 参数单调平滑，代价是修不了非单调失校准）。校准只作用于置信度标量与弃权判定（阈值 0.55 在校准后空间解释，协议 v1.1 冻结 6.5 的原始空间口径随之变更，正式实验前须协议修订冻结校准定义/最小样本 20/重拟合间隔 10/先验权重 2.0 等代码层约定），登记位移分布本身不改写、分布级校准未做。无数据/样本不足/单类不拟合、恒等映射明示 insufficient_data，不虚假校准；拟合只用预测时点前历史，runner 留档 ECE 原始/校准双列（校准列为样本外）。SystemConfig.calibration 消融开关，G 基线关闭保纯度。合成过自信数据 ECE 0.275→0.0096（tests/test_calibration.py，非框架证据）。
 - 社会学习仅接口与信任权重更新；心智理论、共同注意未实现。
 - B-oracle 为占位（只观察），不访问封存集；须由独立保管方提供。
 - 评估金标准场景集已建立（golden/，70 场景 A42/B12/C8/D8，manifest 哈希登记、期望归因门控、70/70 全过；规格 docs/golden-spec.md 来源 Mlin，[待冻结] 配比/纪律/门控未经双方冻结；A 组难度真值标注；R3 悬空（A-R3-05）与被压可推（A-R3-06）两处环境偏差已按 env_bug_fix 修复：被压者（上方压载且下方被支撑）push 非法扣 1 状态不变、底层支撑者可移且失去支撑者链式落至支撑或地面，期望变更归因见 golden/CHANGELOG.md golden-v1.1）。全过非泛化证据。

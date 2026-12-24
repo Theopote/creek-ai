@@ -460,18 +460,47 @@ class UncertaintyEstimator(Module):
     弃权、计数 sharpen 后自然停止；弃权率 30% 上限由智能体前缀
     配额强制（agent.py），选择性（弃权/未弃权置信度分布）由
     runner 报告。阈值为代码层约定，正式版须随协议冻结。
+
+    频率校准（增量 11）：对 top-label 置信度做 Platt scaling
+    （logit 空间仿射 a·logit(p)+b，Newton 法拟合、向恒等映射
+    (a=1,b=0) 的 L2 先验正则）。选 Platt 不选等距回归的理由：
+    在线样本量小（干预 ≤40/回合、跨关携带），等距回归分箱后
+    每箱样本饥饿、阶梯函数易过拟合且外推恒定；Platt 仅
+    2 参数、单调平滑、小样本稳定，代价是只能修正单调的
+    系统性过/欠自信，修不了非单调失校准（如实标注）。
+    校准只作用于置信度标量与弃权判定（阈值 0.55 在校准后
+    空间解释），登记的位移分布本身不改写——分布级校准
+    （温度缩放全分布）未做，不得宣称分布已校准。
+    无数据/样本不足/单类结果时不拟合、恒等映射并明示状态，
+    不虚假校准。拟合只用预测时点之前的历史（record_outcome
+    后按间隔重拟合），校准后置信度为样本外量，ECE 留档
+    原始/校准双列（runner）。
     """
 
     name = "uncertainty"
     ABSTAIN_CONFIDENCE_THRESHOLD = 0.55
     ABSTENTION_RATE_CAP = 0.30  # 协议 6.5 弃权率上限
+    # 校准约定常数（代码层约定，正式实验前须协议冻结）：
+    CALIBRATION_MIN_SAMPLES = 20      # 少于此不拟合
+    CALIBRATION_MIN_PER_CLASS = 3     # 正/负类各至少此数
+    CALIBRATION_REFIT_INTERVAL = 10   # 每新增此数结果重拟合
+    CALIBRATION_PRIOR_WEIGHT = 2.0    # 向恒等映射的 L2 先验权重
+    CALIBRATION_VERSION = "platt-v1"
+    UNCALIBRATED_VERSION = "uncalibrated-v0"
 
     def __init__(self, enabled: bool = True,
-                 abstain_threshold: float = ABSTAIN_CONFIDENCE_THRESHOLD):
+                 abstain_threshold: float = ABSTAIN_CONFIDENCE_THRESHOLD,
+                 calibration_enabled: bool = True):
         super().__init__(enabled)
         self.abstain_threshold = abstain_threshold
-        self.calibration_version = "uncalibrated-v0"
+        self.calibration_enabled = calibration_enabled
+        self.calibration_version = self.UNCALIBRATED_VERSION
         self.confidence_history: list[tuple[float, bool]] = []
+        self._platt_a = 1.0
+        self._platt_b = 0.0
+        self._fitted_at_n = 0
+        self._calibration_status = (
+            "insufficient_data" if calibration_enabled else "disabled")
 
     @staticmethod
     def entropy(dist: dict[str, float]) -> float:
@@ -485,12 +514,146 @@ class UncertaintyEstimator(Module):
         self._charge("uncertainty_decompose")
         return epistemic, max(0.0, total - epistemic)
 
+    # ---------- 频率校准（增量 11，Platt scaling） ----------
+    @staticmethod
+    def _logit(p: float) -> float:
+        p = min(max(p, 1e-6), 1.0 - 1e-6)
+        return math.log(p / (1.0 - p))
+
+    @staticmethod
+    def _sigmoid(z: float) -> float:
+        if z >= 0:
+            return 1.0 / (1.0 + math.exp(-z))
+        e = math.exp(z)
+        return e / (1.0 + e)
+
+    def calibrate_confidence(self, raw: float) -> float:
+        """原始置信度→校准后置信度；未拟合/消融关闭时恒等。"""
+        if not self.calibration_enabled or \
+                self.calibration_version != self.CALIBRATION_VERSION:
+            return raw
+        return self._sigmoid(self._platt_a * self._logit(raw) + self._platt_b)
+
+    def fit_calibration(self) -> dict:
+        """在历史 (置信度, 是否正确) 上拟合 Platt 参数。
+
+        样本不足/单类时不拟合、保持恒等并明示状态（不虚假
+        校准）；拟合计算按历史长度折算进 uncertainty_decompose
+        既有成本项（不新增常数、不升版常数表，见 README）。
+        返回 calibration_summary()。
+        """
+        hist = self.confidence_history
+        n = len(hist)
+        if not self.calibration_enabled:
+            self._calibration_status = "disabled"
+            return self.calibration_summary()
+        n_pos = sum(1 for _, c in hist if c)
+        if n < self.CALIBRATION_MIN_SAMPLES or \
+                min(n_pos, n - n_pos) < self.CALIBRATION_MIN_PER_CLASS:
+            self._calibration_status = "insufficient_data"
+            return self.calibration_summary()
+        xs = [self._logit(p) for p, _ in hist]
+        ys = [1.0 if c else 0.0 for _, c in hist]
+        a, b = 1.0, 0.0
+        lam = self.CALIBRATION_PRIOR_WEIGHT
+
+        def loss(aa: float, bb: float) -> float:
+            total = 0.5 * lam * ((aa - 1.0) ** 2 + bb ** 2)
+            for x, y in zip(xs, ys):
+                q = min(max(self._sigmoid(aa * x + bb), 1e-12), 1 - 1e-12)
+                total -= y * math.log(q) + (1 - y) * math.log(1 - q)
+            return total
+
+        for _ in range(50):  # Newton 法 + 回溯线搜索防步长过冲发散
+            ga = lam * (a - 1.0)
+            gb = lam * b
+            haa = lam
+            hab = 0.0
+            hbb = lam
+            for x, y in zip(xs, ys):
+                q = self._sigmoid(a * x + b)
+                d = q - y
+                w = max(q * (1.0 - q), 1e-9)
+                ga += d * x
+                gb += d
+                haa += w * x * x
+                hab += w * x
+                hbb += w
+            det = haa * hbb - hab * hab
+            if abs(det) < 1e-12:
+                break
+            da = (hbb * ga - hab * gb) / det
+            db = (haa * gb - hab * ga) / det
+            step = 1.0
+            current = loss(a, b)
+            while step > 1e-6 and loss(a - step * da, b - step * db) > current:
+                step *= 0.5
+            a -= step * da
+            b -= step * db
+            if abs(step * da) < 1e-10 and abs(step * db) < 1e-10:
+                break
+        # 单调性守卫：斜率非正说明数据与置信度语义相悖，
+        # 不采纳（保持恒等并明示），不让校准反转置信度序。
+        if a <= 0:
+            self._calibration_status = "rejected_nonpositive_slope"
+            return self.calibration_summary()
+        self._platt_a, self._platt_b = a, b
+        self._fitted_at_n = n
+        self.calibration_version = self.CALIBRATION_VERSION
+        self._calibration_status = "fitted"
+        # 拟合扫描成本：每 100 条历史约一次分解量级（约定折算）
+        self._charge("uncertainty_decompose", units=n / 100.0)
+        return self.calibration_summary()
+
+    def calibration_summary(self) -> dict:
+        """校准状态留档：版本/参数/样本量/历史 ECE 双列。
+
+        ece_*_history 为拟合所用历史上的样本内量（乐观），
+        只作状态呈现；判定口径的 ECE 用 runner 按预测时点
+        校准置信度算的样本外双列。
+        """
+        hist = self.confidence_history
+        summary = {
+            "calibration_enabled": self.calibration_enabled,
+            "calibration_version": self.calibration_version,
+            "calibration_status": self._calibration_status,
+            "history_n": len(hist),
+            "fitted_at_n": self._fitted_at_n,
+            "platt_a": self._platt_a if
+                self.calibration_version == self.CALIBRATION_VERSION else None,
+            "platt_b": self._platt_b if
+                self.calibration_version == self.CALIBRATION_VERSION else None,
+            "abstain_threshold": self.abstain_threshold,
+            "abstain_threshold_space": (
+                "calibrated" if self.calibration_version
+                == self.CALIBRATION_VERSION else "raw"),
+        }
+        if hist:
+            from . import metrics as _metrics
+            raw = [p for p, _ in hist]
+            correct = [c for _, c in hist]
+            summary["ece_raw_history"] = \
+                _metrics.expected_calibration_error(raw, correct)
+            summary["ece_calibrated_history"] = \
+                _metrics.expected_calibration_error(
+                    [self.calibrate_confidence(p) for p in raw], correct)
+        return summary
+
     def should_abstain(self, dist: dict[str, float]) -> bool:
-        """最大预测概率低于阈值则建议弃权（审查修复第 6 条：阈值可触发）。"""
-        return max(dist.values()) < self.abstain_threshold
+        """校准后置信度低于阈值则建议弃权（增量 11 联动）。
+
+        未拟合/消融关闭时校准为恒等，退化为原始置信度判定
+        （审查修复第 6 条口径不变）。
+        """
+        return self.calibrate_confidence(max(dist.values())) \
+            < self.abstain_threshold
 
     def record_outcome(self, confidence: float, correct: bool) -> None:
         self.confidence_history.append((confidence, correct))
+        if self.calibration_enabled and \
+                len(self.confidence_history) - self._fitted_at_n \
+                >= self.CALIBRATION_REFIT_INTERVAL:
+            self.fit_calibration()
 
 
 class CoverageTracker(Module):

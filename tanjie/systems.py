@@ -32,8 +32,9 @@ SYSTEMS: dict[str, SystemConfig] = {
     "G": SystemConfig(
         name="G", intrinsic_motivation=False, structural_plasticity=False,
         homeostasis=False, greedy_info_gain=True, hidden_posterior=False,
+        calibration=False,
         description="启发式主动学习基线：信息增益贪心、无结构可塑性、无稳态、"
-                    "无隐藏后验（协议 10.5，增量 9 基线纯度）"),
+                    "无隐藏后验、无频率校准（协议 10.5，增量 9/11 基线纯度）"),
 }
 
 
