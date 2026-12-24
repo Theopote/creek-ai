@@ -49,14 +49,21 @@ class TestPredictionChangeRate(unittest.TestCase):
         self.assertEqual(rate["mean_tv"], 0.0)
 
     def test_nonzero_change_when_feature_splits_outcome(self):
-        for feature, mode in (("hidden_bin", "hidden_conditional"),
-                              ("neighbor_present", "interaction_edge")):
-            train, holdout = StructuralPlasticity._split_events(
-                _events(feature))
-            rate = StructuralPlasticity.prediction_change_rate(
-                train, holdout, mode)
-            self.assertGreater(rate["changed_rate"], 0.9, mode)
-            self.assertGreater(rate["mean_tv"], 0.1, mode)
+        train, holdout = StructuralPlasticity._split_events(
+            _events("hidden_bin"))
+        rate = StructuralPlasticity.prediction_change_rate(
+            train, holdout, "hidden_conditional")
+        self.assertGreater(rate["changed_rate"], 0.9)
+        self.assertGreater(rate["mean_tv"], 0.1)
+        # 交互边增量 25 非对称接管：无邻居半数退化边际不改变，
+        # 改变率约半数——仍非零存活，但口径与活路径一致
+        train, holdout = StructuralPlasticity._split_events(
+            _events("neighbor_present"))
+        rate = StructuralPlasticity.prediction_change_rate(
+            train, holdout, "interaction_edge")
+        self.assertGreater(rate["changed_rate"], 0.4)
+        self.assertLess(rate["changed_rate"], 0.6)
+        self.assertGreater(rate["mean_tv"], 0.1)
 
     def test_missing_feature_counts_as_no_change(self):
         events = _events("hidden_bin")
@@ -158,7 +165,9 @@ class TestLivePredictionPath(unittest.TestCase):
         dist_iso = scm.predict_displacement(
             0, 0, mass=1, obj_id=3, neighbor_present=False)
         self.assertEqual(max(dist_nb, key=dist_nb.get), "2")
-        self.assertEqual(max(dist_iso, key=dist_iso.get), "0")
+        # 增量 25 非对称接管：无邻居不接管，回退软混合（众数 1），
+        # 不再走 (0,0,0) 碎片化分格（众数 0）
+        self.assertEqual(max(dist_iso, key=dist_iso.get), "1")
 
     def test_hidden_bin_node_enters_prediction(self):
         scm = StructuralCausalModel()

@@ -144,6 +144,11 @@ class StructuralCausalModel(Module):
     # (2) 物体间交互边节点：按目标四邻域有无其他物体分格
     # （邻接是 R6 链式/R3 支撑的共同关系形态；候选生成已排除
     # 头顶有物与目的地被占，剩余邻接变异来自侧/下方邻居）。
+    # 增量 25 非对称接管：只有 neighbor_present=True 分支是
+    # 交互假设，无邻居是基线情形、回退边际/软混合——试点 j
+    # 同轨迹反事实显示对称分格伤害 96% 来自无邻居分支（分格
+    # 碎片化+跳过软混合，纯付代价无信号）。影子计数两分支
+    # 照常收集（沙盒/诊断用），接管只用 True 分支。
     INTERACTION_EDGE_NODE = "displacement_by_interaction_edge"
     PRIOR_TOTAL = 5.5  # dist_from_counts 默认先验伪计数总量
     # 隐藏类别后验（增量 9）：基数与协议 1.1 一致；epsilon 为混杂
@@ -447,9 +452,11 @@ class StructuralCausalModel(Module):
                 structural_split = True
         if not structural_split \
                 and self.INTERACTION_EDGE_NODE in self.active_nodes \
-                and neighbor_present is not None:
+                and neighbor_present:
+            # 非对称接管（增量 25）：无邻居回退基线路径（含软
+            # 混合），不被碎片化分格接管，见节点定义注释。
             split = self.interaction_counts.get(
-                (color, shape, int(bool(neighbor_present))), Counter())
+                (color, shape, 1), Counter())
             if sum(split.values()) >= self.CONDITIONAL_MIN_COUNT:
                 counts = split
                 structural_split = True
@@ -1786,8 +1793,10 @@ class StructuralPlasticity(Module):
 
         mode：marginal 格计数 / conditional 按 mass 分格 / pooled
         格计数+邻居经验先验（增量 18）/ hidden_conditional 按
-        预测时点后验边际二分分格 / interaction_edge 按四邻域
-        有无邻居分格（增量 24 筛选形态）。新形态事件缺特征
+        预测时点后验边际二分分格 / interaction_edge 非对称分格
+        （增量 25：仅有邻居且分格计数≥接管门槛才用分格分布，
+        无邻居/计数不足退化边际，与活预测路径同口径，沙盒
+        改善测的必须是提交后真正生效的形态）。新形态事件缺特征
         （旧事件/消融关后验）时该条退化边际分布——不改变预测
         如实计入改变率分母，不静默剔除。
         """
@@ -1820,10 +1829,12 @@ class StructuralPlasticity(Module):
                     hidden_bin.get((e["color"], e["shape"],
                                     int(e["hidden_bin"])), Counter()))
             elif mode == "interaction_edge" \
-                    and e.get("neighbor_present") is not None:
+                    and e.get("neighbor_present") \
+                    and sum(interaction.get(
+                        (e["color"], e["shape"], 1), Counter()).values()) \
+                    >= StructuralCausalModel.CONDITIONAL_MIN_COUNT:
                 dist = StructuralCausalModel.dist_from_counts(
-                    interaction.get((e["color"], e["shape"],
-                                     int(bool(e["neighbor_present"]))),
+                    interaction.get((e["color"], e["shape"], 1),
                                     Counter()))
             elif mode == "pooled":
                 cell_counts = cell.get((e["color"], e["shape"]), Counter())
