@@ -934,7 +934,14 @@ class IntrinsicMotivation(Module):
        显示归一化把微小信息增益差放大到满格、覆盖份额 0.35
        远超名义权重 0.1 的实际影响，且 w_coverage 在 Pareto
        模式原为惰性参数；权重扫描（含 0，计入调参预算）后
-       w_coverage 默认 0.01 且两模式同生效。诚实标注：前沿内
+       w_coverage 默认 0.01 且两模式同生效。增量 20 按 Mlin
+       定夺 (a) 再改：代价项脱离 (1−a) 缩放、单独成项恒以
+       标量同口径计价（−w_cost·代价），幅度只调信息/覆盖与
+       稳态收益的兑换——试点 d 分叉诊断显示 a≈0.989 饱和时
+       代价实际价格被压到约 0.0001/单位、等于不计价，Pareto
+       为 +0.0043 nats 微小增益差系统性多付约 1.94 代价。
+       仲裁版本升 pareto-v3-cost-unscaled-draft，旧结论只对
+       旧定义成立。诚实标注：前沿内
        选择仍含价值判断，Pareto 不消除仲裁，只把仲裁压缩到
        不可比集合内、使汇率随自身状态变化且全程进账本可
        复算；系数冻结前须经协议修订（草案待裁决）。
@@ -960,7 +967,7 @@ class IntrinsicMotivation(Module):
     # O1 草案数值约定（代码层约定，非测量，待冻结裁决）：
     MARGIN_FULL = 0.5          # 余量达此值探索幅度饱和为 1
     HOMEOSTATIC_GAIN_RATE = 0.10  # 信息增益→预测稳定性预期改善率
-    ARBITRATION_VERSION = "pareto-v2-absolute-preference-draft"
+    ARBITRATION_VERSION = "pareto-v3-cost-unscaled-draft"
 
     def __init__(self, enabled: bool = True,
                  w_info: float = W_INFO,
@@ -1065,19 +1072,24 @@ class IntrinsicMotivation(Module):
 
     def _front_preference(self, vector: ObjectiveVector,
                           amplitude: float) -> float:
-        """前沿内状态依赖偏好（绝对尺度，增量 18 转向）。
+        """前沿内状态依赖偏好（绝对尺度，增量 18 转向、20 修订）。
 
-        explore = 信息增益(nats) + w_coverage·覆盖新颖度；
-        conserve = 稳态收益 − w_cost·代价；按探索幅度插值。
+        偏好 = a·(w_info·信息增益 + w_coverage·覆盖新颖度)
+             + (1−a)·稳态收益 − w_cost·代价。
+        代价项单独成项、不随 (1−a) 缩放（增量 20，Mlin 定夺
+        (a)）：恒以标量消融同口径 w_cost 计价，幅度只调
+        信息/覆盖与稳态收益的兑换率。旧式把代价放进保守项
+        乘 (1−a)，a 饱和（试点均值 0.989）时代价价格被压到
+        名义值的约 1%、等于不计价（pilot-2026-12-24d §2）。
         废弃前沿极差归一化：试点诊断显示归一化把微小增益差
         放大满格、覆盖实际份额远超名义权重（见类注释）。
         w_coverage 两模式同生效，不再是 Pareto 惰性参数。
         """
         explore = (self.w_info * vector.information_gain
                    + self.w_coverage * vector.coverage_novelty)
-        conserve = (vector.homeostatic_benefit
-                    - self.w_cost * vector.cost)
-        return amplitude * explore + (1.0 - amplitude) * conserve
+        return (amplitude * explore
+                + (1.0 - amplitude) * vector.homeostatic_benefit
+                - self.w_cost * vector.cost)
 
     def select(self, candidates: list[InterventionProposal], homeo: dict,
                energy_budget: float = 1000.0,
@@ -1106,7 +1118,7 @@ class IntrinsicMotivation(Module):
             "homeostatic_gain_rate": self.HOMEOSTATIC_GAIN_RATE,
             "preference_formula": (
                 "a*(w_info*ig+w_coverage*novelty)"
-                "+(1-a)*(homeostatic_benefit-w_cost*cost)"),
+                "+(1-a)*homeostatic_benefit-w_cost*cost"),
             "scalar_weights": {"w_info": self.w_info,
                                "w_coverage": self.w_coverage,
                                "w_homeostasis": self.w_homeostasis,

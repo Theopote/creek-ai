@@ -301,15 +301,23 @@ record["arbitration"]，不进第 7 节判定输入。仲裁计算折算
 
 ### F.3 偏好权重与决胜确定性
 
-- 前沿内偏好为绝对尺度（增量 18 转向，arbitration_version
-  pareto-v2-absolute-preference-draft）：偏好 =
+- 前沿内偏好为绝对尺度（增量 18 转向、20 修订，
+  arbitration_version pareto-v3-cost-unscaled-draft）：偏好 =
   a·(w_info·信息增益[nats] + w_coverage·覆盖新颖度)
-  + (1−a)·(稳态收益 − w_cost·成本)，w_coverage 默认 0.01
+  + (1−a)·稳态收益 − w_cost·成本，w_coverage 默认 0.01
   （权重扫描含 0 后降权，扫描计入调参预算，见
-  pilot-2026-12-24c.md）。旧前沿极差归一化+0.65/0.35
-  份额口径作废：试点诊断显示归一化放大微小增益差、覆盖
-  实际份额远超名义权重。覆盖键同步对齐学习格
-  (color,shape,动作类型)，方向/mass 不进键。Pareto 不消除仲裁：
+  pilot-2026-12-24c.md）。代价项单独成项、不随 (1−a)
+  缩放（增量 20，Mlin 定夺 (a)）：恒以标量同口径 w_cost
+  计价，幅度只调信息/覆盖与稳态收益兑换；旧式
+  (1−a)·(稳态收益 − w_cost·成本) 在 a 饱和（试点均值
+  0.989）时把代价价格压到名义值约 1%、等于不计价
+  （pilot-2026-12-24d.md §2 分叉诊断）。此为定义变更：
+  版本升 v3、旧结论只对旧定义成立、消融重跑
+  （pilot-2026-12-24e.md），不计调参次数但留痕。旧前沿
+  极差归一化+0.65/0.35 份额口径作废：试点诊断显示归一化
+  放大微小增益差、覆盖实际份额远超名义权重。覆盖键同步
+  对齐学习格 (color,shape,动作类型)，方向/mass 不进键。
+  Pareto 不消除仲裁：
   前沿内仍含价值判断，候选同质时前沿可很大、偏好实际
   承担主要区分，正式分析须报告前沿大小分布，不得夸大
   为「仲裁已被前沿解决」。
@@ -353,7 +361,7 @@ record["arbitration"]，不进第 7 节判定输入。仲裁计算折算
   时裁决固定为常数或升为配置项；未升配置前改其值即改
   代码，须按 F.5 记账并在留档参数中呈现（下条）。
 - 权重记账字段：每次仲裁 parameters 进步记录，含
-  arbitration_version（现 pareto-v2-absolute-preference-draft）、
+  arbitration_version（现 pareto-v3-cost-unscaled-draft）、
   margin_full、homeostatic_gain_rate、preference_formula、
   scalar_weights 四项实际值
   （增量 14 落地，两模式同记）。冻结时

@@ -45,16 +45,20 @@ class TestCoverageKeyAlignment(unittest.TestCase):
 
 class TestCoverageWeightEffectiveInPareto(unittest.TestCase):
     def test_weight_changes_front_preference(self):
-        # 同信息同代价、覆盖不同：w>0 选高新颖，w=0 偏好等分
-        # 由次级键（信息→覆盖）决胜仍选高新颖，但偏好值可区分
+        # 同信息、覆盖不同、代价差 1（保两者同在前沿）：
+        # 偏好差 = w*0.9 - w_cost*1，w 足够大时选高新颖
+        # 增量 20 后代价恒计价（旧式 a=1 时 (1-a) 把代价
+        # 关掉，偏好差只剩 w*0.9，属旧定义偶然）
         covered = _proposal(0, info=0.3, novelty=0.1, cost=2.0)
         novel = _proposal(1, info=0.3, novelty=1.0, cost=3.0)
-        for w, gap in ((0.0, 0.0), (0.01, 0.009), (0.1, 0.09)):
+        for w, gap, winner in ((0.0, -0.01, covered),
+                               (0.01, -0.001, covered),
+                               (0.1, 0.08, novel)):
             decision = IntrinsicMotivation(w_coverage=w).select(
                 [covered, novel], _homeo())
             prefs = [e["front_preference"] for e in decision.ledger]
             self.assertAlmostEqual(prefs[1] - prefs[0], gap, places=9)
-            self.assertIs(decision.proposal, novel)
+            self.assertIs(decision.proposal, winner)
 
     def test_default_weight_downweighted(self):
         self.assertEqual(IntrinsicMotivation.W_COVERAGE, 0.01)
