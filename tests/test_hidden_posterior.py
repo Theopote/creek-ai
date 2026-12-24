@@ -5,14 +5,26 @@ push 位移 2 格、h=0 为 1 格），联动按同隐藏类同步移动，颜�
 以排除 color 联动解释。断言：后验集中到真值类、模式后验集中、
 干预预测后验混合分化；无信号/仅联动时不虚假集中（标签对称）；
 消融关闭恒均匀且预测退化边际口径；智能体回合重置与留档。
+
+增量 10：枚举计算成本进常数表记账（按假设数收费、随物体数
+指数增长、消融不收费、配置哈希变更）；防泄漏覆盖后验新路径
+（证据仅自可见转移、StepFeedback 无后验真值、窄接口不可达
+隐藏真值、源码不引用评估方字段）。
 """
+import dataclasses
+import json
+import pathlib
+import re
 import unittest
 
+from tanjie import costs
 from tanjie.agent import SystemConfig, TanjieAgent
-from tanjie.env import GridWorldEnv, WorldObject, make_agent_interface
+from tanjie.env import (AgentInterface, GridWorldEnv, WorldObject,
+                        make_agent_interface)
 from tanjie.modules import StructuralCausalModel
 from tanjie.rules import Rule
 from tanjie.systems import build_agent
+from tanjie.types import Action, ObjectView, Observation, StepFeedback
 
 TRUE_H = {0: 0, 1: 0, 2: 1, 3: 1}
 COLORS = {0: 0, 1: 1, 2: 2, 3: 3}  # 颜色各异，排除 color 联动解释
@@ -163,6 +175,149 @@ class TestAblationAndAgentIntegration(unittest.TestCase):
         self.assertEqual(statement["R2[hidden]"]["link_by"], "hidden")
         self.assertGreater(statement["R2[hidden]"]["posterior"], 0.8)
         self.assertEqual(statement["R1[hidden=1]"]["k"], 2)
+
+
+class TestHiddenEnumerationCostAccounting(unittest.TestCase):
+    """增量 10：枚举成本进常数表，按实际假设数记账。"""
+
+    PER = "hidden_posterior_per_hypothesis"
+
+    def test_constant_registered_and_config_hash_updated(self):
+        self.assertIn(self.PER, costs.COMPUTE_ENERGY_COSTS)
+        self.assertGreater(costs.compute_cost(self.PER, 1536), 0.0)
+        # 新表哈希不同于协议 v1.2 冻结文本所载旧表哈希，
+        # 变更明示、须协议修订整表重新冻结（costs.py docstring）
+        self.assertNotEqual(
+            costs.compute_cost_config_hash(),
+            "249ba2ceea2df97e8fde86ec26017dbd621aae9e2f04253bb5ec527a5e3af23a")
+        self.assertEqual(costs.compute_cost_config_hash(),
+                         costs.compute_cost_config_hash())
+
+    def test_register_update_and_query_charge_by_hypothesis_count(self):
+        scm = StructuralCausalModel()
+        base = scm.compute_energy
+        scm.register_hidden_objects([0, 1, 2, 3])
+        # 扩增序列假设数 12+24+48+96=180
+        self.assertAlmostEqual(
+            scm.compute_energy - base,
+            costs.compute_cost(self.PER, 12 + 24 + 48 + 96), places=12)
+        mark = scm.compute_energy
+        scm.update_hidden_posterior(
+            0, COLORS[0], displacement=1,
+            linkage_observations=linkage_obs(0, lambda o, t: False))
+        # 更新扫描 96 假设 + 摘要权重扫描 96 假设
+        self.assertAlmostEqual(scm.compute_energy - mark,
+                               costs.compute_cost(self.PER, 192), places=12)
+        mark = scm.compute_energy
+        scm.hidden_marginal(0)
+        self.assertAlmostEqual(scm.compute_energy - mark,
+                               costs.compute_cost(self.PER, 96), places=12)
+        # 已登记物体重复登记不扩增、不收费
+        mark = scm.compute_energy
+        scm.register_hidden_objects([0, 1])
+        self.assertEqual(scm.compute_energy, mark)
+
+    def test_enumeration_cost_scales_exponentially_with_objects(self):
+        def update_cost(n):
+            scm = StructuralCausalModel()
+            scm.register_hidden_objects(list(range(n)))
+            mark = scm.compute_energy
+            scm.update_hidden_posterior(
+                0, 0, displacement=1,
+                linkage_observations=[
+                    {"obj_id": o, "color": o % 4, "moved": False,
+                     "censored": False} for o in range(1, n)])
+            return scm.compute_energy - mark
+        # 4→8 物体假设数 96→1536（16 倍），更新+摘要收费同倍
+        self.assertAlmostEqual(update_cost(8) / update_cost(4), 16.0,
+                               places=9)
+
+    def test_disabled_posterior_charges_no_enumeration(self):
+        scm = StructuralCausalModel(hidden_posterior_enabled=False)
+        base = scm.compute_energy
+        scm.register_hidden_objects([0, 1, 2, 3])
+        scm.update_hidden_posterior(
+            0, COLORS[0], displacement=2,
+            linkage_observations=linkage_obs(0, lambda o, t: True))
+        scm.hidden_marginal(0)
+        scm.hidden_posterior_summary()
+        self.assertEqual(scm.compute_energy, base)
+
+
+class TestHiddenPosteriorNoLeakage(unittest.TestCase):
+    """增量 10 防泄漏：后验新路径只吃可见转移、够不到隐藏真值。"""
+
+    TRUTH_FIELDS = ("hidden", "hidden_category", "true_hidden",
+                    "posterior", "marginal", "rule_firings")
+
+    def test_visible_structures_have_no_hidden_truth_fields(self):
+        for cls in (ObjectView, Observation, StepFeedback):
+            names = {f.name for f in dataclasses.fields(cls)}
+            for field in self.TRUTH_FIELDS:
+                self.assertNotIn(field, names, f"{cls.__name__}.{field}")
+
+    def test_step_feedback_and_interface_carry_no_posterior_truth(self):
+        rules = [Rule("R2-0", "R2", {"attr": "any", "value": None},
+                      {"link_by": "hidden"})]
+        objects = [WorldObject(id=i, x=1 + 2 * i, y=2 + 2 * i,
+                               color=COLORS[i], shape=0, mass=1,
+                               hidden=TRUE_H[i]) for i in range(4)]
+        env = GridWorldEnv(stage="intervene")
+        obs = env.reset(seed=7, rule_set=rules, objects=objects)
+        interface = make_agent_interface(env)
+        self.assertEqual(
+            {n for n in dir(AgentInterface) if not n.startswith("_")},
+            {"register_prediction", "step", "charge_energy",
+             "interventions_used", "energy_remaining", "step_count", "done"})
+        for attr in ("hidden", "hidden_posterior", "rule_set",
+                     "audit_log", "objects"):
+            self.assertFalse(hasattr(interface, attr), attr)
+        new_obs, _cost, _done, feedback = interface.step(
+            Action("push", 0, (1, 0)))
+        dumped = json.dumps({"obs": obs.to_dict(),
+                             "new_obs": new_obs.to_dict(),
+                             "feedback": feedback.to_dict()},
+                            ensure_ascii=False)
+        for field in self.TRUTH_FIELDS:
+            self.assertNotIn(f'"{field}"', dumped, field)
+
+    def test_posterior_evidence_only_from_visible_transitions(self):
+        """同可见布局、隐藏真值互换、规则不引用 hidden 时，
+        智能体后验轨迹须逐字相同——若证据偷读真值必然分叉。"""
+        def run(hidden_map):
+            rules = [Rule("R1-0", "R1", {"attr": "any", "value": None},
+                          {"k": 1})]
+            objects = [WorldObject(id=i, x=1 + 2 * i, y=2 + 2 * i,
+                                   color=COLORS[i], shape=0, mass=1,
+                                   hidden=hidden_map[i]) for i in range(4)]
+            env = GridWorldEnv(stage="intervene")
+            obs = env.reset(seed=11, rule_set=rules, objects=objects)
+            agent = build_agent("C", seed=0)
+            agent.begin_episode("intervene")
+            interface = make_agent_interface(env)
+            summaries = []
+            for _ in range(20):
+                obs, record = agent.act(interface, obs, "intervene")
+                if "hidden_posterior" in record:
+                    summaries.append(record["hidden_posterior"])
+                if record.get("done"):
+                    break
+            return summaries, agent.rule_statement()
+        summaries_a, statement_a = run(TRUE_H)
+        summaries_b, statement_b = run({i: 1 - h for i, h in TRUE_H.items()})
+        self.assertTrue(summaries_a)
+        self.assertEqual(summaries_a, summaries_b)
+        self.assertEqual(statement_a, statement_b)
+
+    def test_agent_and_modules_source_do_not_read_truth(self):
+        root = pathlib.Path(__file__).resolve().parent.parent / "tanjie"
+        for name in ("agent.py", "modules.py"):
+            source = (root / name).read_text(encoding="utf-8")
+            self.assertNotIn("rule_firings", source, name)
+            self.assertNotIn("audit_log", source, name)
+            # 环境物体隐藏真值属性访问（.hidden 后非标识符字符），
+            # 与智能体自身 hidden_* 后验状态区分
+            self.assertIsNone(re.search(r"\.hidden(?![\w])", source), name)
 
 
 if __name__ == "__main__":

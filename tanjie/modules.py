@@ -102,6 +102,12 @@ class StructuralCausalModel(Module):
     (color,h) 软计数混合；软计数不足时回退边际计数预测。
     消融：hidden_posterior_enabled=False 时后验恒均匀、
     预测退化为原边际/条件计数口径（SystemConfig.hidden_posterior）。
+    枚举记账（增量 10）：登记扩增、似然更新扫描、权重归一化
+    扫描（边际/同类/模式/摘要）均按实际假设数以
+    costs.hidden_posterior_per_hypothesis 计入计算能耗总账并
+    参与预算强制；消融关闭时不枚举、不收费。常数为代码层
+    约定，正式实验前须协议修订整表冻结（见 costs.py docstring
+    与 docs/protocol-v1.4-appendix-draft.md）。
     """
 
     name = "structural_causal_model"
@@ -167,6 +173,11 @@ class StructuralCausalModel(Module):
             (link, anchor, (), log_prior)
             for link in self.LINKAGE_MODES for anchor in self.ANCHOR_MODES]
 
+    def _charge_hidden_enumeration(self, hypotheses: int) -> None:
+        """枚举计算记账（增量 10）：按实际假设数收费进总账。"""
+        if self.hidden_posterior_enabled and hypotheses > 0:
+            self._charge("hidden_posterior_per_hypothesis", hypotheses)
+
     def register_hidden_objects(self, obj_ids) -> None:
         """登记回合内物体 id，联合赋值空间随新物体扩增（均匀分裂）。"""
         if not self.hidden_posterior_enabled:
@@ -185,8 +196,13 @@ class StructuralCausalModel(Module):
                     expanded.append((link, anchor, assignment + (h,),
                                      log_w - math.log(self.HIDDEN_CARDINALITY)))
             self._hidden_hypotheses = expanded
+            # 扩增枚举按新假设总数记账（增量 10）
+            self._charge_hidden_enumeration(len(expanded))
 
     def _hidden_weights(self) -> list[float]:
+        # 权重归一化扫描全部假设，按假设数记账（增量 10）；
+        # 边际/同类/模式查询各调用一次即各扫一次，如实收费。
+        self._charge_hidden_enumeration(len(self._hidden_hypotheses))
         log_ws = [h[3] for h in self._hidden_hypotheses]
         peak = max(log_ws)
         ws = [math.exp(w - peak) for w in log_ws]
@@ -231,14 +247,35 @@ class StructuralCausalModel(Module):
         return self._mode_posterior(1, self.ANCHOR_MODES)
 
     def hidden_posterior_summary(self) -> dict:
-        """后验剖面摘要（留档呈现；智能体内部状态，非判定依据）。"""
-        marginals = {str(oid): list(self.hidden_marginal(oid))
-                     for oid in self._hidden_obj_ids}
+        """后验剖面摘要（留档呈现；智能体内部状态，非判定依据）。
+
+        权重只归一化扫描一次（增量 10 记账口径）：边际与模式
+        后验均由同一份权重算出，不逐物体重复枚举。
+        """
+        if self.hidden_posterior_enabled:
+            weights = self._hidden_weights()
+            marginals = {}
+            for idx, oid in enumerate(self._hidden_obj_ids):
+                p1 = sum(w for w, hyp in zip(weights,
+                                             self._hidden_hypotheses)
+                         if hyp[2][idx] == 1)
+                marginals[str(oid)] = [1.0 - p1, p1]
+            linkage = {m: 0.0 for m in self.LINKAGE_MODES}
+            anchor = {m: 0.0 for m in self.ANCHOR_MODES}
+            for w, hyp in zip(weights, self._hidden_hypotheses):
+                linkage[hyp[0]] += w
+                anchor[hyp[1]] += w
+        else:
+            marginals = {}
+            linkage = {m: 1.0 / len(self.LINKAGE_MODES)
+                       for m in self.LINKAGE_MODES}
+            anchor = {m: 1.0 / len(self.ANCHOR_MODES)
+                      for m in self.ANCHOR_MODES}
         return {
             "enabled": self.hidden_posterior_enabled,
             "marginals": marginals,
-            "linkage_mode_posterior": self.linkage_mode_posterior(),
-            "anchor_mode_posterior": self.anchor_mode_posterior(),
+            "linkage_mode_posterior": linkage,
+            "anchor_mode_posterior": anchor,
             "observation_count": self.hidden_observation_count,
             "truncated": self.hidden_posterior_truncated,
             "epsilon": self.HIDDEN_EPSILON,
@@ -293,7 +330,9 @@ class StructuralCausalModel(Module):
             updated.append((link, anchor, assignment, ll))
         self._hidden_hypotheses = updated
         self.hidden_observation_count += 1
-        self._charge("scm_update")  # 剖面更新计算并入既有 scm_update 常数
+        # 似然更新扫描全部假设，按假设数记账（增量 10；原平价
+        # 并入 scm_update 的口径作废，计数更新仍由调用方另记）
+        self._charge_hidden_enumeration(len(updated))
         return self.hidden_posterior_summary()
 
     @staticmethod

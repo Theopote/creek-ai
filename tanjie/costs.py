@@ -12,12 +12,24 @@
   与一次 push 同量级；观察步计算约 0.05-0.2，远小于 observe=1；
   沙盒验证与巩固为偶发重计算，单次 1-3 能量量级；
   回滚固定 20 能量（协议第 4 节）另加回滚计算 1 能量。
+- 隐藏后验枚举（增量 10）：按假设数计费
+  hidden_posterior_per_hypothesis=0.00005/假设。8 物体时假设
+  6×2^8=1536，一次剖面扫描（更新/边际/摘要权重）约 0.077 能量，
+  与 scm_update=0.10 同量级；登记新物体扩增、每次似然更新、
+  每次权重归一化扫描各按实际假设数记账，不再平价并入
+  scm_update。枚举上限 12 物体时 6×2^12=24576 假设、单次扫描
+  约 1.23 能量——指数成本明示进账、参与预算强制，不静默免费。
+- 常数变更纪律（增量 10）：本表新增项使配置哈希改变，与协议
+  v1.2 冻结文本/v1.3 草案所载旧表（哈希 249ba2ce…）不一致；
+  新表为代码层约定，正式实验前须经协议修订整表重新冻结
+  （附录草案 docs/protocol-v1.4-appendix-draft.md），未冻结前
+  不得宣称已冻结协议参数，正式分析附 ±50% 缩放敏感性。
 """
 from __future__ import annotations
 
 from .types import canonical_hash
 
-COMPUTE_COST_CONFIG_VERSION = "compute-costs-v1-2026-12-23"
+COMPUTE_COST_CONFIG_VERSION = "compute-costs-v2-2026-12-24"
 
 # 每单位操作折算的协议能量（约定常数，非物理测量，见模块 docstring）
 COMPUTE_ENERGY_COSTS: dict[str, float] = {
@@ -33,6 +45,9 @@ COMPUTE_ENERGY_COSTS: dict[str, float] = {
     "consolidation_per_event": 0.02,   # 巩固重放每个情景事件
     "safety_check": 0.02,              # 每次安全约束检查
     "evaluation_gate": 0.05,           # 每次结构提交门控
+    # 隐藏后验枚举（增量 10）：每个假设一次扫描/扩增的折算能量，
+    # 按实际假设数（联动模式×锚点模式×2^物体数）记账，见 docstring
+    "hidden_posterior_per_hypothesis": 0.00005,
 }
 
 ROLLBACK_ENERGY = 20.0  # 回滚固定计费（协议第 4 节），另加 rollback_compute

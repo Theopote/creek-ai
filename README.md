@@ -78,9 +78,10 @@ tests/
   test_review_fixes2.py 接口收窄 + 第 4-6 条修复 stated case
   test_creek_ai_alias.py creek_ai 别名包与 tanjie 等价
   test_coverage_exploration.py 覆盖驱动探索与诊断失配警告 stated case
-  test_hidden_posterior.py 隐藏类别后验（合成联动/无信号/消融）stated case
+  test_hidden_posterior.py 隐藏类别后验（合成联动/无信号/消融/枚举记账/防泄漏）stated case
 docs/
   inspiration-ntps.md ntps-proto 灵感映射表（结论→模块→已用/待用/不用）
+  protocol-v1.4-appendix-draft.md v1.4 附录草案（隐藏后验枚举/先验/混合口径，现不生效）
 run_smoke.py      冒烟实验入口
 decision.py       判定脚本独立入口（协议第 7 节六维判定/证伪/消融/冻结清单）
 freeze-manifest.json 冻结物哈希清单（decision.py --write-manifest 生成）
@@ -148,7 +149,13 @@ python3 decision.py --verify-manifest       # 核验冻结哈希清单
 5. **计算计量已修（第 4 条）**：常数集中于 `costs.py` 单一配置
    （版本 + 哈希可核，运行结果留档含配置哈希），注明约定常数
    非物理测量、协议修订须整表进冻结文本；量级校准使单步规划
-   计算约 2-4 能量、与 push 动作同量级。计算/回滚（20+计算）/
+   计算约 2-4 能量、与 push 动作同量级。增量 10 新增
+   hidden_posterior_per_hypothesis=0.00005/假设（隐藏后验枚举
+   按实际假设数记账，表升版 compute-costs-v2-2026-12-24、
+   配置哈希 12dadc48…，与 v1.2 冻结/v1.3 草案所载旧表哈希
+   249ba2ce… 不一致）：**常数变更须协议修订整表重新冻结**
+   （附录草案 docs/protocol-v1.4-appendix-draft.md），未冻结前
+   新表仅为代码层约定、不得宣称已冻结协议参数。计算/回滚（20+计算）/
    巩固全部经窄接口记入环境总账四分类（动作+计算+回滚+巩固）
    并参与回合内预算强制，超限与动作超限同等处理。干预配额
    耗尽后智能体不再规划烧计算；D 空转计费仍可致预算违规
@@ -298,7 +305,13 @@ nested_null、诊断恒带 nested_null_check 与 mismatch_warning
 强基线纪律已用。增量 9（2026-12-24）：M6 隐藏源剖面→隐藏
 类别联合后验落地（联动/锚点观测更新、预测后验混合、消融开关、
 合成联动场景后验集中到真值类且无信号不虚假集中，测试
-test_hidden_posterior.py）。待用：集成分歧信号、诊断层
+test_hidden_posterior.py）。增量 10（2026-12-24）：枚举计算
+成本进常数表记账（hidden_posterior_per_hypothesis 按假设数
+收费、指数成本明示、消融不收费、配置哈希更新，常数变更须
+协议修订整表重新冻结）；防泄漏测试覆盖后验新路径（证据仅自
+可见转移、StepFeedback 无后验真值、窄接口不可达隐藏真值）；
+枚举/先验/混合口径附录草案 docs/protocol-v1.4-appendix-draft.md
+（v1.3 冻结后并入，现不生效）。待用：集成分歧信号、诊断层
 嵌套零模型检验、阈值失配校准、成对相互作用项——均未实现。
 覆盖与警告只改探索启发式与留档呈现，不改变任何判定口径；
 覆盖权重为代码层约定，正式实验前须冻结或降级，并对 G/E

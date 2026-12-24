@@ -36,10 +36,10 @@
     },
     "costs": {
       "path": "tanjie/costs.py",
-      "sha256": "f80b0dacdfe7d1ec56fd1540cc5b87f4d15bd7495e9166bfe63269589848532d"
+      "sha256": "a141ff46493342f40877b30b2228937516cb847d2250d14af5f15baec2e7497b"
     }
   },
-  "compute_cost_config_hash": "249ba2ceea2df97e8fde86ec26017dbd621aae9e2f04253bb5ec527a5e3af23a",
+  "compute_cost_config_hash": "12dadc489e3c8d36479996f870a35f916fb3a97b46140a2d20c82ac1e5f12c9d",
   "sealed_combo_hash": null,
   "sealed_note": "封存集组合哈希待独立保管方（协议第 12 节剩余前置），未登记前正式仿真不得开跑"
 }
