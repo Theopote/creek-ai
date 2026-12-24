@@ -36,7 +36,7 @@
     },
     "costs": {
       "path": "tanjie/costs.py",
-      "sha256": "f5257c1b4d067dbf81385fe9cd7b19498bff87ca3afbe50f1f1ef21993662240"
+      "sha256": "38479e98ac521c659c3b775669e6321e8b834877a76691c289ce07e472db7115"
     }
   },
   "compute_cost_config_hash": "78cf2ff6ffda0f286638617bfc7a6d45bb78c35b7631a009b35fa8eaa17231c2",
