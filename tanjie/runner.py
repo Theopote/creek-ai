@@ -15,7 +15,7 @@ from typing import Optional
 
 from . import costs, metrics
 from .agent import SystemConfig, TanjieAgent
-from .modules import StructuralCausalModel
+from .modules import StructuralCausalModel, summarize_fork_diagnostics
 from .env import MAX_STEPS, GridWorldEnv, make_agent_interface
 from .rules import rule_type_diversity
 from .types import canonical_hash
@@ -186,9 +186,53 @@ def _structural_diagnostics(agent: TanjieAgent, records: list[dict]) -> dict:
     }
 
 
+def _pool_fork_diagnostics(episodes: list[dict]) -> dict:
+    """回合级分叉摘要池化为阶段摘要（增量 19）。"""
+    forks = [e.get("arbitration_fork", {}) for e in episodes]
+    n = sum(f.get("n", 0) for f in forks)
+    agree = sum(f.get("agree", 0) for f in forks)
+    n_fork = n - agree
+    dims = ("information_gain", "coverage_novelty",
+            "homeostatic_benefit", "cost")
+
+    def _weighted(key, weight_key):
+        total_w = sum(f.get(weight_key, 0) for f in forks)
+        if not total_w:
+            return None
+        return sum((f.get(key) or 0.0) * f.get(weight_key, 0)
+                   for f in forks) / total_w
+
+    return {
+        "n": n, "agree": agree,
+        "agreement_rate": agree / n if n else None,
+        "fork_causes": {
+            cause: sum(f.get("fork_causes", {}).get(cause, 0)
+                       for f in forks)
+            for cause in ("scalar_pick_dominated",
+                          "both_front_preference")},
+        "front_size_mean": _weighted("front_size_mean", "n"),
+        "amplitude_mean": _weighted("amplitude_mean", "n"),
+        "fork_objective_diff_mean": {
+            dim: (sum((f.get("fork_objective_diff_mean", {})
+                       .get(dim) or 0.0)
+                      * (f.get("n", 0) - f.get("agree", 0))
+                      for f in forks) / n_fork if n_fork else None)
+            for dim in dims},
+        "fork_action_types": {
+            mode: {act: sum(f.get("fork_action_types", {})
+                            .get(mode, {}).get(act, 0) for f in forks)
+                   for act in ("push", "toggle")}
+            for mode in ("pareto", "scalar")},
+    }
+
+
 def run_episode(agent: TanjieAgent, stage: str, seed: int,
                 max_steps: int = MAX_STEPS,
-                permutation: Optional[dict] = None) -> dict:
+                permutation: Optional[dict] = None,
+                include_step_records: bool = False) -> dict:
+    # include_step_records（增量 19）：默认不留步记录（账本体积
+    # 大、正式留档口径不变）；诊断（如 divergence 配对比较）
+    # 显式开启时回合结果附 step_records，仅供内存分析。
     env = GridWorldEnv(stage=stage, permutation=permutation,
                        shift=(stage == "shift"))
     obs = env.reset(seed=seed, rule_set_id=f"{stage}-{seed}")
@@ -349,6 +393,16 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
         # 诊断触发/尝试/提交/拒绝原因 + 残差分布，区分"从未触发"
         # 与"触发但沙盒拒绝"两种零贡献形态
         "structural_diagnostics": _structural_diagnostics(agent, records),
+        # Pareto-标量同状态分叉诊断（增量 19）：对每次仲裁账本
+        # 复算两模式选择（评估方只读、不收费、不改行为）；
+        # 无仲裁路径（E/G）n=0。口径含其后不确定性弃权的步，
+        # 测的是选择机制分叉而非执行构成。
+        "arbitration_fork": summarize_fork_diagnostics([
+            d for r in records if r.get("arbitration")
+            for d in [agent.intrinsic.fork_diagnostic(
+                r["arbitration"]["ledger"], r["arbitration"]["margin"],
+                r["arbitration"]["exploration_amplitude"])]
+            if d is not None]),
         "audit_log": [a.to_dict() for a in env.audit_log],
         "prediction_registry": {
             pid: {"hash": rec["hash"],
@@ -364,6 +418,8 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
             step_losses, env.shift_record["step"], cap=max_steps)
         result["detection_latency"] = latency
         result["detection_censored"] = censored
+    if include_step_records:
+        result["step_records"] = records
     return result
 
 
@@ -371,7 +427,8 @@ def run_experiment(system: str, master_seed: int = 0,
                    episodes_per_stage: int = 30, max_steps: int = MAX_STEPS,
                    carry_state: bool = True,
                    pretrain_samples: Optional[int] = None,
-                   config_override: Optional[SystemConfig] = None) -> dict:
+                   config_override: Optional[SystemConfig] = None,
+                   include_step_records: bool = False) -> dict:
     """四关全流程。carry_state=True 为状态携带臂，False 为关间重置对照臂（协议 10.5）。
 
     config_override（增量 17）：消融臂以 dataclasses.replace 派生
@@ -405,7 +462,8 @@ def run_experiment(system: str, master_seed: int = 0,
             seed_manifest.append({"stage": stage, "episode": ep, "seed": seed})
             episodes.append(run_episode(
                 agent, stage, seed, max_steps=max_steps,
-                permutation=permutation if stage in ("transfer", "shift") else None))
+                permutation=permutation if stage in ("transfer", "shift") else None,
+                include_step_records=include_step_records))
         stage_results[stage] = episodes
     summary = {}
     for stage, episodes in stage_results.items():
@@ -454,6 +512,9 @@ def run_experiment(system: str, master_seed: int = 0,
             "structural_commits_total": sum(
                 e.get("structural_diagnostics", {}).get("commits", 0)
                 for e in episodes),
+            # 分叉诊断阶段聚合（增量 19）：回合级计数池化，
+            # 牺牲维均值按分叉数加权
+            "arbitration_fork": _pool_fork_diagnostics(episodes),
             "early_terminated_episodes": sum(
                 1 for e in episodes if e["terminated_early"]),
             # 多样性协变量：本关整体 + 按难度分层（协议 2.3）

@@ -129,8 +129,10 @@ class TestCoverageAgentWiring(unittest.TestCase):
         return agent, records, distinct_trace
 
     def test_agent_records_coverage_monotonic(self):
+        # 增量 19 起覆盖默认关，此处显式开启消融臂验证通路保留
         agent, records, distinct_trace = self._run_steps(
-            SystemConfig(name="C"))
+            SystemConfig(name="C-with-coverage",
+                         coverage_exploration=True))
         self.assertTrue(agent.coverage.enabled)
         self.assertGreater(agent.coverage.total_records, 0)
         # distinct 覆盖单调不减

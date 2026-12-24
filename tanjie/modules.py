@@ -1189,6 +1189,131 @@ class IntrinsicMotivation(Module):
             ledger, front_sizes=[len(f) for f in fronts],
             selected_index=best_i, parameters=parameters)
 
+    def fork_diagnostic(self, ledger: list[dict], margin: float,
+                        amplitude: Optional[float] = None
+                        ) -> Optional[dict]:
+        """Pareto-标量同状态分叉诊断（增量 19，评估方只读复算）。
+
+        对同一次仲裁账本（同候选/同硬约束可行集/同余量）分别
+        按 Pareto 前沿偏好与标量加权复算选择，报告是否重合及
+        分叉时 Pareto 相对标量在四维上的牺牲/收益。不收费、
+        不改变智能体行为、不进判定口径——只回答「两模式在同
+        状态下到底选得有多不同、差异来自哪一维」，轨迹级差异
+        （选择改变后续状态）须另由消融臂对照，不得混同。
+        分叉归因两类：scalar_pick_dominated（标量选中被支配
+        候选，Pareto 结构性禁止）与 both_front_preference
+        （标量选中也在前沿，分叉纯由偏好公式/幅度权重造成）。
+        无可行候选返回 None。
+        """
+        feasible = [e for e in ledger if e.get("feasible")]
+        if not feasible:
+            return None
+        if amplitude is None:
+            amplitude = self.exploration_amplitude(margin)
+        vectors = {e["index"]: ObjectiveVector(**e["objectives"])
+                   for e in feasible}
+        fronts = self.non_dominated_sort(
+            [vectors[e["index"]] for e in feasible])
+        rank = {}
+        for r, front in enumerate(fronts):
+            for pos in front:
+                rank[feasible[pos]["index"]] = r
+
+        def scalar_score(i: int) -> float:
+            v = vectors[i]
+            return (self.w_info * v.information_gain
+                    + self.w_coverage * v.coverage_novelty
+                    + self.w_homeostasis * margin
+                    - self.w_cost * v.cost)
+
+        # 标量复算：与 select 消融口径一致，并列输入序靠前胜
+        scalar_i, best = None, None
+        for e in feasible:
+            value = scalar_score(e["index"])
+            if best is None or value > best:
+                scalar_i, best = e["index"], value
+        # Pareto 复算：前沿内偏好+确定性决胜键，与 select 一致
+        pareto_i, best_key = None, None
+        for e in feasible:
+            i = e["index"]
+            if rank[i] != 0:
+                continue
+            v = vectors[i]
+            key = (self._front_preference(v, amplitude),
+                   v.information_gain, v.coverage_novelty,
+                   v.homeostatic_benefit, -v.cost, -i)
+            if best_key is None or key > best_key:
+                pareto_i, best_key = i, key
+        pv, sv = vectors[pareto_i], vectors[scalar_i]
+        agree = pareto_i == scalar_i
+        by_index = {e["index"]: e for e in feasible}
+        return {
+            "agree": agree,
+            "cause": ("agree" if agree else
+                      "scalar_pick_dominated" if rank[scalar_i] > 0
+                      else "both_front_preference"),
+            "pareto_index": pareto_i, "scalar_index": scalar_i,
+            "pareto_action": by_index[pareto_i]["action"].get("type"),
+            "scalar_action": by_index[scalar_i]["action"].get("type"),
+            "scalar_pick_pareto_rank": rank[scalar_i],
+            "front_size": len(fronts[0]),
+            "feasible_count": len(feasible),
+            "amplitude": amplitude, "margin": margin,
+            # Pareto 选中相对标量选中的四维差（正=Pareto 更高；
+            # cost 正=Pareto 选了更贵者，即牺牲代价维）
+            "objective_diff_pareto_minus_scalar": {
+                "information_gain":
+                    pv.information_gain - sv.information_gain,
+                "coverage_novelty":
+                    pv.coverage_novelty - sv.coverage_novelty,
+                "homeostatic_benefit":
+                    pv.homeostatic_benefit - sv.homeostatic_benefit,
+                "cost": pv.cost - sv.cost},
+            "scalar_score_gap_scalar_minus_pareto":
+                scalar_score(scalar_i) - scalar_score(pareto_i),
+            "front_preference_gap_pareto_minus_scalar":
+                self._front_preference(pv, amplitude)
+                - self._front_preference(sv, amplitude),
+        }
+
+
+def summarize_fork_diagnostics(diagnostics: list[dict]) -> dict:
+    """分叉诊断聚合（增量 19）：重合率/归因构成/牺牲维均值。
+
+    牺牲维只在分叉样本上平均（重合样本差恒 0，混入会稀释）；
+    动作构成差以分叉样本中两模式动作类型占比呈现。
+    """
+    n = len(diagnostics)
+    forks = [d for d in diagnostics if not d["agree"]]
+    dims = ("information_gain", "coverage_novelty",
+            "homeostatic_benefit", "cost")
+    def _mean(rows, key):
+        return (sum(r[key] for r in rows) / len(rows)) if rows else None
+    return {
+        "n": n, "agree": n - len(forks),
+        "agreement_rate": (n - len(forks)) / n if n else None,
+        "fork_causes": {
+            cause: sum(1 for d in forks if d["cause"] == cause)
+            for cause in ("scalar_pick_dominated",
+                          "both_front_preference")},
+        "front_size_mean": _mean(diagnostics, "front_size"),
+        "feasible_count_mean": _mean(diagnostics, "feasible_count"),
+        "amplitude_mean": _mean(diagnostics, "amplitude"),
+        "fork_objective_diff_mean": {
+            dim: (_mean([d["objective_diff_pareto_minus_scalar"]
+                         for d in forks], dim) if forks else None)
+            for dim in dims},
+        "fork_scalar_score_gap_mean": _mean(
+            forks, "scalar_score_gap_scalar_minus_pareto"),
+        "fork_front_preference_gap_mean": _mean(
+            forks, "front_preference_gap_pareto_minus_scalar"),
+        "fork_action_types": {
+            mode: {act: sum(1 for d in forks
+                            if d[f"{mode}_action"] == act)
+                   for act in ("push", "toggle")}
+            for mode in ("pareto", "scalar")},
+    }
+
 
 class ActiveIntervention(Module):
     """主动干预与实验设计（规格 3.4）：候选生成、信息增益/代价比准则。"""

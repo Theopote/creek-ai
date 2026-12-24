@@ -38,9 +38,14 @@ class SystemConfig:
     random_intervention: bool = False
     greedy_info_gain: bool = False  # G 基线：信息增益贪心
     # 覆盖驱动探索（增量 7，ntps-proto M5）：状态-动作覆盖新颖度
-    # 与信息增益并列评分；False 为消融关闭（新颖度恒 0、权重 0）。
-    # G 贪心/E 随机路径不读覆盖项，基线口径不变。
-    coverage_exploration: bool = True
+    # 与信息增益并列评分。增量 19 默认翻转为关：连续两轮试点
+    # 消融方向相反（pilot-2026-12-24b/c，C-no-coverage 干预/
+    # 迁移关均优于 C），覆盖贡献未证实且证据偏负，按止损纪律
+    # 默认关、只留消融臂显式开启（coverage_exploration=True）
+    # 继续取证；关不等于删，CoverageTracker/键/权重全保留。
+    # 关闭时新颖度恒 0、权重强制 0。G 贪心/E 随机路径不读
+    # 覆盖项，基线口径不变。
+    coverage_exploration: bool = False
     # 默认权重 0.01（增量 18 扫描含 0 后降权，计入调参预算；
     # 两仲裁模式同生效，覆盖贡献仍未证实，见 pilot-2026-12-24c）
     coverage_weight: float = 0.01
