@@ -162,6 +162,11 @@ class StructuralCausalModel(Module):
         self.reset_hidden_posterior()
         self.nodes: set[str] = {"color", "shape", "mass", "position"}
         self.edges: set[tuple[str, str]] = {("push", "position")}
+        # toggle 结果计数（增量 17）：key=(color, shape)，类别为目标
+        # 即时位移（有符号和，钳制 -2..2）。试点发现 toggle 分布
+        # 硬编码致平凡最优，改为与 push 同口径计数学习。
+        self.toggle_counts: dict[tuple, Counter] = defaultdict(Counter)
+        self.toggle_linkage_counts: dict[int, list[int]] = defaultdict(lambda: [0, 0])
         self.provenance: dict[str, str] = {}  # 规律 -> 自验证/观察推断/借入
         self.version = 0
         self.residual_history: list[float] = []
@@ -392,6 +397,39 @@ class StructuralCausalModel(Module):
         marginal = self.hidden_marginal(obj_id)
         return sum(marginal[h] * (soft[h][0] + 1) / (soft[h][1] + 2)
                    for h in range(self.HIDDEN_CARDINALITY))
+
+    # toggle 先验（增量 17）：弱对称先验偏向不动，但不写死置信度；
+    # 计数积累后分布 sharpen、epistemic 随样本衰减（decompose 口径）。
+    TOGGLE_PRIOR = {"-2": 0.25, "-1": 0.5, "0": 2.0, "1": 0.5, "2": 0.25}
+
+    def predict_toggle(self, color: int, shape: int) -> tuple[dict[str, float], int]:
+        """toggle 即时位移分布由对账历史计数学习（增量 17）。
+
+        返回 (分布, 该类样本数)。Mlin 复核：toggle 可学习量只有
+        即时位移/联动两通道，延迟效应（R5）不在即时结果内，
+        信息增益不得按完整规则探针计——候选侧对 IG 封顶。
+        """
+        counts = self.toggle_counts.get((color, shape), Counter())
+        dist = {c: counts.get(c, 0) + self.TOGGLE_PRIOR[c]
+                for c in DISPLACEMENT_CATEGORIES}
+        total = sum(dist.values())
+        self._charge("scm_predict")
+        return {k: v / total for k, v in dist.items()}, int(sum(counts.values()))
+
+    def update_toggle(self, color: int, shape: int, displacement: int,
+                      linked: bool) -> float:
+        """toggle 对账更新：先预测后学习，返回解释残差。"""
+        dist, _ = self.predict_toggle(color, shape)
+        cat = str(max(-2, min(2, displacement)))
+        residual = -math.log(max(dist.get(cat, 1e-9), 1e-9))
+        self.toggle_counts[(color, shape)][cat] += 1
+        rec = self.toggle_linkage_counts[color]
+        rec[1] += 1
+        if linked:
+            rec[0] += 1
+        self.provenance[f"toggle[{color},{shape}]"] = "self_verified"
+        self._charge("scm_update")
+        return residual
 
     def update_from_transition(self, color: int, shape: int,
                                displacement: int, linked: bool,
@@ -1099,6 +1137,10 @@ class ActiveIntervention(Module):
     """主动干预与实验设计（规格 3.4）：候选生成、信息增益/代价比准则。"""
 
     name = "active_intervention"
+    # toggle 信息增益封顶（增量 17，Mlin 复核）：即时对账只能
+    # 学到位移/联动通道，延迟规则信息不在即时结果内，IG 不得
+    # 按完整探针计。代码层约定，正式冻结前须裁决。
+    TOGGLE_IG_CAP = 0.15
     DIRECTIONS = [(1, 0), (-1, 0), (0, 1), (0, -1)]
 
     def candidates(self, obs: Observation, scm: StructuralCausalModel,
@@ -1144,12 +1186,23 @@ class ActiveIntervention(Module):
                     if coverage is not None else 0.0,
                     rationale="expected_information_gain_over_cost",
                     timestamp=obs.step))
-            # toggle 候选（探延迟/开关类规则）
+            # toggle 候选（增量 17 学习化）：分布/置信度由对账计数
+            # 学习，epistemic 随该类样本衰减，不再硬编码。
+            # Mlin 三刀之一：toggle 信息增益高估复核——即时结果
+            # 只能学到位移/联动，延迟效应不可见，故 IG 按
+            # TOGGLE_IG_CAP 封顶且随样本衰减；代价复核：环境
+            # toggle 动作能量与 push 同为基础价（env 动作计费），
+            # expected_cost 2.0 与 push 的 2+mass 差异来自质量项，
+            # 非低估，但封顶后 toggle 不再靠恒定 IG 平凡最优。
+            t_dist, t_n = scm.predict_toggle(o.color, o.shape)
+            t_epistemic, t_aleatoric = uncertainty.decompose(t_dist, t_n)
+            t_ig = min(t_epistemic, self.TOGGLE_IG_CAP)
             pred = PredictionDistribution(
                 variable=f"displacement[obj{o.id}]",
-                displacement_dist={"0": 0.7, "1": 0.15, "-1": 0.15},
+                displacement_dist=dict(t_dist),
                 trigger_prob=scm.predict_trigger(o.color, obj_id=o.id),
-                epistemic=0.3, aleatoric=0.2, timestamp=obs.step)
+                epistemic=t_epistemic, aleatoric=t_aleatoric,
+                timestamp=obs.step)
             toggle_action = Action("toggle", o.id)
             cov_key = CoverageTracker.coverage_key(
                 o.color, o.shape, o.mass, toggle_action) \
@@ -1158,7 +1211,7 @@ class ActiveIntervention(Module):
                 target_variable=f"switch[obj{o.id}]",
                 action=toggle_action,
                 predicted_distribution=pred, expected_cost=2.0,
-                expected_information_gain=0.3,
+                expected_information_gain=t_ig,
                 coverage_key=cov_key,
                 expected_coverage_novelty=coverage.novelty(cov_key)
                 if coverage is not None else 0.0,

@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import statistics
 import random
 from pathlib import Path
 from typing import Optional
 
 from . import costs, metrics
-from .agent import TanjieAgent
+from .agent import SystemConfig, TanjieAgent
+from .modules import StructuralCausalModel
 from .env import MAX_STEPS, GridWorldEnv, make_agent_interface
 from .rules import rule_type_diversity
 from .types import canonical_hash
@@ -85,6 +88,100 @@ def _permutation(rng: random.Random) -> dict:
     return {"color": dict(enumerate(colors)), "shape": dict(enumerate(shapes))}
 
 
+def _heldout_ll(agent: TanjieAgent, env: GridWorldEnv) -> float:
+    """评估方留出集对数似然（增量 17，探索效率维原始量）。
+
+    留出集 = color×shape×mass×hidden 全组合（72 项），真值位移
+    由回合规则集首条匹配 R1 的 k 决定（无匹配默认 1）；预测分布
+    取智能体 SCM 计数口径（条件节点激活且计数充足时用条件计数，
+    否则边际计数；不含隐藏后验混合、不收费——评估方只读快照，
+    智能体不可见留出集与真值）。口径为诊断原始量，正式判定
+    仍依协议 6.2/10.2 由评估方保管留出集。
+    """
+    from types import SimpleNamespace
+    total, n = 0.0, 0
+    scm = agent.scm
+    for color in range(4):
+        for shape in range(3):
+            for mass in (1, 2, 3):
+                counts = scm.displacement_counts.get((color, shape))
+                if StructuralCausalModel.CONDITIONAL_NODE in scm.active_nodes:
+                    cond = scm.conditional_counts.get((color, shape, mass))
+                    if cond and sum(cond.values()) >= \
+                            StructuralCausalModel.CONDITIONAL_MIN_COUNT:
+                        counts = cond
+                dist = StructuralCausalModel.dist_from_counts(
+                    counts if counts is not None else _empty_counter())
+                for hidden in (0, 1):
+                    probe = SimpleNamespace(color=color, shape=shape,
+                                            mass=mass, hidden=hidden)
+                    true_k = 1
+                    for r in env.rules:
+                        if r.type == "R1" and r.matches(probe):
+                            true_k = r.params["k"]
+                            break
+                    cat = str(max(-2, min(2, true_k)))
+                    total += math.log(max(dist.get(cat, 1e-9), 1e-9))
+                    n += 1
+    return total / n if n else float("nan")
+
+
+def _empty_counter():
+    from collections import Counter
+    return Counter()
+
+
+def _detection_latency_by_step(step_losses: list[tuple[int, float]],
+                               change_step: int, cap: int = 200):
+    """变天发现时延（增量 17 修正口径）：按干预步号对齐。
+
+    旧口径把 loss 序列下标当步号，配额前耗尽时序列长 40 <
+    变天步 80-120，结构上永不触发。现：变更前最近 10 次干预
+    loss 均值+2σ 为阈值，变更后连续 3 次干预 loss 超阈值的
+    首个步号 - change_step 为时延；不足/未触发删失 cap。
+    """
+    pre = [ll for st, ll in step_losses if st < change_step][-10:]
+    post = [(st, ll) for st, ll in step_losses if st >= change_step]
+    if len(pre) < 2 or len(post) < 3:
+        return cap, True
+    threshold = statistics.mean(pre) + 2 * (statistics.pstdev(pre) or 1e-9)
+    run = 0
+    for i, (st, ll) in enumerate(post):
+        run = run + 1 if ll > threshold else 0
+        if run >= 3:
+            return post[i - 2][0] - change_step, False
+    return cap, True
+
+
+def _action_share(episodes: list[dict], action: str) -> float:
+    total = sum(b.get("n", 0) for e in episodes
+                for b in e.get("outcome_by_action", {}).values())
+    n = sum(e.get("outcome_by_action", {}).get(action, {}).get("n", 0)
+            for e in episodes)
+    return n / total if total else float("nan")
+
+
+def _structural_diagnostics(agent: TanjieAgent, records: list[dict]) -> dict:
+    changes = [r["structural_change"] for r in records
+               if r.get("structural_change")]
+    reasons: dict[str, int] = {}
+    for c in changes:
+        if not c.get("committed"):
+            reasons[str(c.get("reason"))] = reasons.get(str(c.get("reason")), 0) + 1
+    residuals = agent.scm.residual_history
+    return {
+        "plasticity_enabled": agent.plasticity.enabled,
+        "diagnosis_triggers": len(changes),
+        "commits": sum(1 for c in changes if c.get("committed")),
+        "rejections_by_reason": reasons,
+        "residual_history_len_total": len(residuals),
+        "residual_mean_recent50": (
+            statistics.mean(residuals[-50:]) if residuals else None),
+        "residual_max_recent50": (max(residuals[-50:]) if residuals else None),
+        "active_nodes": sorted(agent.scm.active_nodes),
+    }
+
+
 def run_episode(agent: TanjieAgent, stage: str, seed: int,
                 max_steps: int = MAX_STEPS,
                 permutation: Optional[dict] = None) -> dict:
@@ -103,7 +200,10 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
     # 评估方协变量（协议 2.3）：回合初始规则类型多样性，智能体不可见
     initial_diversity = rule_type_diversity(env.rules)
     episode_difficulty = env.episode_difficulty
+    heldout_ll_before = _heldout_ll(agent, env)
     records = []
+    step_losses: list[tuple[int, float]] = []
+    action_outcomes: dict[str, dict[str, list]] = {}
     predictions, outcomes, confidences, correct_flags = [], [], [], []
     calibrated_confidences = []
     probe_predictions, probe_outcomes = [], []
@@ -130,6 +230,16 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
             ll, _ = metrics.log_loss([outcome["predicted_dist"]],
                                      [outcome["displacement_category"]])
             losses.append(ll)
+            step_losses.append((record["step"], ll))
+            bucket = action_outcomes.setdefault(
+                outcome.get("action_type", "unknown"),
+                {"pred": [], "out": [], "conf": [], "cal": [], "correct": []})
+            bucket["pred"].append(outcome["predicted_dist"])
+            bucket["out"].append(outcome["displacement_category"])
+            bucket["conf"].append(outcome["confidence"])
+            bucket["cal"].append(outcome.get(
+                "calibrated_confidence", outcome["confidence"]))
+            bucket["correct"].append(outcome["correct"])
         probe = record.get("observe_probe")
         if probe:
             # 评估方侧反事实评分（审查修复第 6 条）：真值位移由匹配的
@@ -203,6 +313,38 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
             metrics.rule_statement_f1(agent.rule_statement(),
                                       [r.type for r in env.rules])
             if stage == "observe" else None),
+        # 探索效率维（增量 17，S8 补维）：留出 LL 提升/干预次数
+        "heldout_ll_before": heldout_ll_before,
+        "heldout_ll_after": _heldout_ll(agent, env),
+        "exploration_efficiency": metrics.exploration_efficiency(
+            heldout_ll_before, _heldout_ll(agent, env),
+            env.interventions_used),
+        "exploration_efficiency_scope": (
+            "evaluator_heldout_grid72_marginal_counts_no_hidden_mixture"),
+        # 按动作拆分诊断（增量 17）：toggle/push 分开看 Brier/ECE，
+        # 防单一动作占比污染总指标判读
+        "outcome_by_action": {
+            act: {"n": len(b["out"]),
+                  "share": len(b["out"]) / max(1, len(outcomes)),
+                  "brier": metrics.brier_score(b["pred"], b["out"]),
+                  "ece": metrics.expected_calibration_error(
+                      b["conf"], b["correct"]),
+                  "ece_calibrated": metrics.expected_calibration_error(
+                      b["cal"], b["correct"]),
+                  "accuracy": (sum(b["correct"]) / len(b["correct"])
+                               if b["correct"] else float("nan")),
+                  "mean_confidence": (sum(b["conf"]) / len(b["conf"])
+                                      if b["conf"] else float("nan"))}
+            for act, b in sorted(action_outcomes.items())},
+        "intervention_steps": [st for st, _ in step_losses],
+        "interventions_after_step80": sum(
+            1 for st, _ in step_losses if st >= 80),
+        "pacing_wait_steps": sum(
+            1 for r in records if r.get("abstain_reason") == "pacing_reserve"),
+        # 结构可塑性触发率诊断（增量 17，Mlin 三刀：C=F 先诊断）：
+        # 诊断触发/尝试/提交/拒绝原因 + 残差分布，区分"从未触发"
+        # 与"触发但沙盒拒绝"两种零贡献形态
+        "structural_diagnostics": _structural_diagnostics(agent, records),
         "audit_log": [a.to_dict() for a in env.audit_log],
         "prediction_registry": {
             pid: {"hash": rec["hash"],
@@ -214,8 +356,8 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
         "hidden_posterior": agent.scm.hidden_posterior_summary(),
     }
     if stage == "shift" and env.shift_record:
-        latency, censored = metrics.detection_latency(
-            losses, min(env.shift_record["step"], max(0, len(losses) - 1)))
+        latency, censored = _detection_latency_by_step(
+            step_losses, env.shift_record["step"], cap=max_steps)
         result["detection_latency"] = latency
         result["detection_censored"] = censored
     return result
@@ -224,9 +366,19 @@ def run_episode(agent: TanjieAgent, stage: str, seed: int,
 def run_experiment(system: str, master_seed: int = 0,
                    episodes_per_stage: int = 30, max_steps: int = MAX_STEPS,
                    carry_state: bool = True,
-                   pretrain_samples: Optional[int] = None) -> dict:
-    """四关全流程。carry_state=True 为状态携带臂，False 为关间重置对照臂（协议 10.5）。"""
-    agent = build_agent(system, seed=derive_seed(master_seed, system, "agent"))
+                   pretrain_samples: Optional[int] = None,
+                   config_override: Optional[SystemConfig] = None) -> dict:
+    """四关全流程。carry_state=True 为状态携带臂，False 为关间重置对照臂（协议 10.5）。
+
+    config_override（增量 17）：消融臂以 dataclasses.replace 派生
+    配置注入（如 C-覆盖关），系统名仍记原名+调用方标注；正式
+    八系统口径不传此参。
+    """
+    def _build(seed):
+        if config_override is not None:
+            return TanjieAgent(config_override, seed=seed)
+        return build_agent(system, seed=seed)
+    agent = _build(derive_seed(master_seed, system, "agent"))
     pretrain_report = None
     if agent.config.pretrain_samples > 0:
         pretrain_report = agent.pretrain(
@@ -239,7 +391,7 @@ def run_experiment(system: str, master_seed: int = 0,
     seed_manifest = []
     for stage in STAGES:
         if not carry_state:
-            agent = build_agent(system, seed=derive_seed(master_seed, system, stage))
+            agent = _build(derive_seed(master_seed, system, stage))
             if agent.config.pretrain_samples > 0:
                 agent.pretrain(env_factory=lambda: GridWorldEnv(stage="intervene"),
                                samples=pretrain_samples)
@@ -283,6 +435,21 @@ def run_experiment(system: str, master_seed: int = 0,
                 cat: sum(e["energy_ledger"][cat] for e in episodes)
                 for cat in ("action", "compute", "rollback", "consolidation")},
             "interventions_total": sum(e["interventions"] for e in episodes),
+            # 探索效率/动作构成/结构触发汇总（增量 17）
+            "exploration_efficiency_median": _median_or_nan(
+                [e.get("exploration_efficiency", float("nan"))
+                 for e in metric_eps]),
+            "toggle_share": _action_share(episodes, "toggle"),
+            "push_share": _action_share(episodes, "push"),
+            "interventions_after_step80_mean": (
+                sum(e.get("interventions_after_step80", 0)
+                    for e in episodes) / len(episodes) if episodes else 0.0),
+            "structural_triggers_total": sum(
+                e.get("structural_diagnostics", {}).get(
+                    "diagnosis_triggers", 0) for e in episodes),
+            "structural_commits_total": sum(
+                e.get("structural_diagnostics", {}).get("commits", 0)
+                for e in episodes),
             "early_terminated_episodes": sum(
                 1 for e in episodes if e["terminated_early"]),
             # 多样性协变量：本关整体 + 按难度分层（协议 2.3）

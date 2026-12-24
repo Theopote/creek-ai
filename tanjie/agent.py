@@ -57,6 +57,11 @@ class SystemConfig:
     # 探索幅度）；False 为消融回退标量加权（原 score 口径，硬约束
     # 过滤仍先行）。E 随机/G 贪心不走内在动机选择，不受影响。
     pareto_arbitration: bool = True
+    # 干预节奏控制（增量 17，试点 S6/S7）：40 配额阶段保留——
+    # 前 40% 步数最多用一半，余半保留给变天窗口后并配速分布；
+    # False 为消融（前 40 步耗尽原行为）。所有可干预系统同口径
+    # （含 E/G/B-vis），隔离选择机制而非配额时机差异。
+    intervention_pacing: bool = True
     pretrain_samples: int = 0       # B-vis：10000（协议第 3 节），冒烟可调小
     frozen_topology: bool = False
     placeholder: bool = False       # B-oracle 仅参照占位
@@ -94,6 +99,7 @@ class TanjieAgent:
         # 弃权配额计数（每回合重置，begin_episode）
         self._episode_steps = 0
         self._episode_abstentions = 0
+        self._pacing_max_steps: Optional[int] = None
 
     def begin_episode(self, stage: str = "", max_steps: int = 200) -> None:
         """回合开始重置弃权配额计数（运行器每回合调用）。
@@ -104,6 +110,7 @@ class TanjieAgent:
         """
         self._episode_steps = 0
         self._episode_abstentions = 0
+        self._pacing_max_steps = max_steps
         self.scm.reset_hidden_posterior()
 
     # ---------- 计算能耗会计（审查修复第 4 条） ----------
@@ -124,6 +131,32 @@ class TanjieAgent:
         current_step_number = self._episode_steps + 1
         return (self._episode_abstentions + 1) <= \
             M.UncertaintyEstimator.ABSTENTION_RATE_CAP * current_step_number
+
+    # ---------- 干预节奏控制（增量 17） ----------
+    PACING_PRE_FRACTION = 0.4   # 变天窗口起点（协议 2.5：80-120/200）
+    PACING_PRE_SHARE = 0.5      # 前段最多用配额一半，余半保留
+
+    def _pacing_cap(self, step: int) -> int:
+        """截至 step（含）累计允许干预数：阶段保留+段内配速。
+
+        前段（step < 0.4*max_steps）上限为配额一半并线性配速；
+        后段保留配额线性释放至回合末。max_steps<=配额或未调用
+        begin_episode（单元测试直调 act）时不设限。
+        """
+        ms = self._pacing_max_steps
+        if not self.config.intervention_pacing or not ms \
+                or ms <= MAX_INTERVENTIONS:
+            return MAX_INTERVENTIONS
+        pre_steps = max(1, int(ms * self.PACING_PRE_FRACTION))
+        pre_quota = int(MAX_INTERVENTIONS * self.PACING_PRE_SHARE)
+        if step < pre_steps:
+            return max(1, math.ceil(pre_quota * (step + 1) / pre_steps))
+        post = MAX_INTERVENTIONS - pre_quota
+        return pre_quota + math.ceil(
+            post * (step - pre_steps + 1) / max(1, ms - pre_steps))
+
+    def _pacing_allows(self, step: int, used: int) -> bool:
+        return used < self._pacing_cap(step)
 
     # ---------- B-vis 预训练接口（协议第 3 节、10.3） ----------
     def pretrain(self, env_factory, samples: Optional[int] = None,
@@ -362,6 +395,21 @@ class TanjieAgent:
                            "step_feedback": feedback.to_dict(),
                            "abstain_reason": "intervention_budget_exhausted"})
             return finish(new_obs, trace + ["ABSTAIN", "EVALUATE"])
+        if not self._pacing_allows(obs.step, interface.interventions_used):
+            # 节奏保留步：不生成候选（省计算能量），wait 并明示原因
+            trace.append("SELECT_INTERVENTION")
+            planning_compute = self.total_compute_energy() - step_mark
+            new_obs, cost, done, feedback = interface.step(
+                Action("wait"), compute_energy=planning_compute)
+            charges["compute"] = planning_compute if not feedback.budget_violation else 0.0
+            record.update({"action": {"type": "wait"}, "cost": cost,
+                           "done": done,
+                           "step_feedback": feedback.to_dict(),
+                           "abstain_reason": "pacing_reserve",
+                           "pacing": {"step": obs.step,
+                                      "used": interface.interventions_used,
+                                      "cap": self._pacing_cap(obs.step)}})
+            return finish(new_obs, trace + ["ABSTAIN", "EVALUATE"])
         candidates = self.intervention.candidates(
             obs, self.scm, self.uncertainty,
             coverage=self.coverage if self.coverage.enabled else None)
@@ -478,7 +526,16 @@ class TanjieAgent:
                          and (o.x, o.y) != (before[o.id][0], before[o.id][1])
                          for o in new_obs.objects)
             target_before = before.get(proposal.action.obj_id, (0, 0, 0, 0, 1))
-            learned = {"displacement": 0, "linked": linked, "residual": 0.0,
+            target_after = next((o for o in new_obs.objects
+                                 if o.id == proposal.action.obj_id), None)
+            t_disp = 0
+            if target_after is not None:
+                t_disp = max(-2, min(2, (target_after.x - target_before[0])
+                                     + (target_after.y - target_before[1])))
+            t_residual = self.scm.update_toggle(
+                target_before[2], target_before[3], t_disp, linked)
+            learned = {"displacement": t_disp, "linked": linked,
+                       "residual": t_residual,
                        "features": {"color": target_before[2],
                                     "shape": target_before[3],
                                     "mass": target_before[4]}}
@@ -487,7 +544,8 @@ class TanjieAgent:
             cat = str(max(-2, min(2, learned["displacement"])))
             correct = max(dist, key=dist.get) == cat
             self.uncertainty.record_outcome(confidence, correct)
-            record["outcome"] = {"displacement_category": cat,
+            record["outcome"] = {"action_type": proposal.action.type,
+                                 "displacement_category": cat,
                                  "predicted_dist": dist,
                                  "confidence": confidence,
                                  "calibrated_confidence":
