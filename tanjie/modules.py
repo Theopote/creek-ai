@@ -682,6 +682,15 @@ class UncertaintyEstimator(Module):
     不虚假校准。拟合只用预测时点之前的历史（record_outcome
     后按间隔重拟合），校准后置信度为样本外量，ECE 留档
     原始/校准双列（runner）。
+
+    遗忘加权（增量 33，附录草案 E.8）：两级拟合损失均按
+    样本年龄指数衰减加权（半衰期 CALIBRATION_HALF_LIFE），
+    使 γ/Platt 跟踪当前校准缺口而非平均历史——增量 32
+    诊断全历史拟合在非平稳学习者上结构性滞后（缺口衰减
+    至约 0 而 γ 陈旧锐化过冲）。串联顺序与拟合数据分离
+    不变；forgetting_enabled=False 为全历史消融臂，逐字
+    复现旧口径。拟合扫描仍遍历全历史、记账 units=n 不变
+    （不因加权静默省费），有效样本量进留档。
     """
 
     name = "uncertainty"
@@ -692,24 +701,38 @@ class UncertaintyEstimator(Module):
     CALIBRATION_MIN_PER_CLASS = 3     # 正/负类各至少此数
     CALIBRATION_REFIT_INTERVAL = 10   # 每新增此数结果重拟合
     CALIBRATION_PRIOR_WEIGHT = 2.0    # 向恒等映射的 L2 先验权重
-    # 增量 22 串联纪律：Platt 拟合对象由原始置信度改为温度后
-    # 置信度残差，定义变更升版（旧 platt-v1 结论只对并行口径）
-    CALIBRATION_VERSION = "platt-v2-residual-draft"
+    # 增量 33 遗忘加权拟合（附录草案 E.8）：γ 与 Platt 两级
+    # 拟合均按样本年龄指数衰减加权，半衰期 200 条对账结果
+    # （约门 3 一关量 5 回合×40、正式一关 1200 条的 1/6，
+    # 总权重上限约 289、ESS 上限约 577）。依据增量 32 诊断：全历史拟合
+    # 在非平稳学习者上结构性滞后（γ 稳定约 1.5–1.6 而原始
+    # 欠自信缺口衰减至约 0，陈旧锐化过冲）。半衰期为事前
+    # 约定、未做参数扫描，计调参 1 次（累计 24/50，见
+    # docs/pilot-2026-12-25.md §0）；代码层约定待 v1.4 附录
+    # E.8 冻结。forgetting_enabled=False 为全历史消融臂。
+    CALIBRATION_HALF_LIFE = 200.0
+    # 增量 22 串联纪律 + 增量 33 遗忘加权：定义变更升版
+    # （旧 platt-v2/temperature-v1 结论只对全历史拟合口径）
+    CALIBRATION_VERSION = "platt-v3-forgetting-draft"
     CALIBRATION_CHAIN = "temperature->platt-residual"
     UNCALIBRATED_VERSION = "uncalibrated-v0"
     # 分布温度校准（增量 21）：γ 界与版本，代码层约定待冻结
     TEMPERATURE_MIN = 0.5
     TEMPERATURE_MAX = 3.0
-    TEMPERATURE_VERSION = "temperature-v1-draft"
+    TEMPERATURE_VERSION = "temperature-v2-forgetting-draft"
 
     def __init__(self, enabled: bool = True,
                  abstain_threshold: float = ABSTAIN_CONFIDENCE_THRESHOLD,
                  calibration_enabled: bool = True,
-                 temperature_enabled: bool = True):
+                 temperature_enabled: bool = True,
+                 forgetting_enabled: bool = True,
+                 half_life: float = CALIBRATION_HALF_LIFE):
         super().__init__(enabled)
         self.abstain_threshold = abstain_threshold
         self.calibration_enabled = calibration_enabled
         self.temperature_enabled = temperature_enabled
+        self.forgetting_enabled = forgetting_enabled
+        self.half_life = half_life
         self.calibration_version = self.UNCALIBRATED_VERSION
         self.confidence_history: list[tuple[float, bool]] = []
         self._platt_a = 1.0
@@ -737,6 +760,31 @@ class UncertaintyEstimator(Module):
         epistemic = total / (1.0 + sample_count)
         self._charge("uncertainty_decompose")
         return epistemic, max(0.0, total - epistemic)
+
+    # ---------- 遗忘加权（增量 33，附录草案 E.8） ----------
+    def _fit_weights(self, n: int) -> list[float]:
+        """拟合样本权重：最新条目权重 1，年龄每半衰期减半。
+
+        forgetting_enabled=False（全历史消融臂）恒为 1，逐字
+        复现增量 32 前拟合口径。权重不归一化：总权重随历史
+        增长收敛于 half_life/ln2≈289，先验权重相对量级与
+        全历史 n≈289 时同口径，冷启动期（n≪半衰期）权重
+        近 1、行为与全历史近等，冷启动收益不被窗口截断。
+        样本不足/单类门禁仍按原始条数判定（与增量 32 前
+        同口径，隔离加权本身效应），权重只进损失函数。
+        """
+        if not self.forgetting_enabled or n == 0:
+            return [1.0] * n
+        return [0.5 ** ((n - 1 - i) / self.half_life)
+                for i in range(n)]
+
+    @staticmethod
+    def _effective_sample_size(weights: list[float]) -> float:
+        """ESS=(Σw)²/Σw²，留档呈现拟合实际信息量。"""
+        if not weights:
+            return 0.0
+        total = sum(weights)
+        return total * total / sum(w * w for w in weights)
 
     # ---------- 频率校准（增量 11，Platt scaling） ----------
     @staticmethod
@@ -786,14 +834,17 @@ class UncertaintyEstimator(Module):
             return self.calibration_summary()
         xs = [self._logit(p) for p, _ in hist]
         ys = [1.0 if c else 0.0 for _, c in hist]
+        # 增量 33：遗忘加权（全历史消融臂权重恒 1）
+        ws = self._fit_weights(n)
         a, b = 1.0, 0.0
         lam = self.CALIBRATION_PRIOR_WEIGHT
 
         def loss(aa: float, bb: float) -> float:
             total = 0.5 * lam * ((aa - 1.0) ** 2 + bb ** 2)
-            for x, y in zip(xs, ys):
+            for x, y, wgt in zip(xs, ys, ws):
                 q = min(max(self._sigmoid(aa * x + bb), 1e-12), 1 - 1e-12)
-                total -= y * math.log(q) + (1 - y) * math.log(1 - q)
+                total -= wgt * (y * math.log(q)
+                                + (1 - y) * math.log(1 - q))
             return total
 
         for _ in range(50):  # Newton 法 + 回溯线搜索防步长过冲发散
@@ -802,10 +853,10 @@ class UncertaintyEstimator(Module):
             haa = lam
             hab = 0.0
             hbb = lam
-            for x, y in zip(xs, ys):
+            for x, y, wgt in zip(xs, ys, ws):
                 q = self._sigmoid(a * x + b)
-                d = q - y
-                w = max(q * (1.0 - q), 1e-9)
+                d = wgt * (q - y)
+                w = wgt * max(q * (1.0 - q), 1e-9)
                 ga += d * x
                 gb += d
                 haa += w * x * x
@@ -874,6 +925,18 @@ class UncertaintyEstimator(Module):
             "calibration_chain": self.CALIBRATION_CHAIN,
             "platt_fit_input": "post_temperature_top_confidence",
             "temperature_fit_input": "raw_distribution_outcome",
+            # 遗忘加权留档（增量 33，附录草案 E.8）：口径与
+            # 有效样本量随状态呈现，全历史消融臂可由
+            # forgetting_enabled=False 核对
+            "forgetting_enabled": self.forgetting_enabled,
+            "calibration_half_life": self.half_life
+                if self.forgetting_enabled else None,
+            "platt_effective_sample_size":
+                self._effective_sample_size(
+                    self._fit_weights(len(hist))),
+            "temperature_effective_sample_size":
+                self._effective_sample_size(
+                    self._fit_weights(len(self.distribution_history))),
         }
         if hist:
             from . import metrics as _metrics
@@ -934,15 +997,18 @@ class UncertaintyEstimator(Module):
             self._temperature_status = "insufficient_data"
             return self.calibration_summary()
         lam = self.CALIBRATION_PRIOR_WEIGHT
+        # 增量 33：遗忘加权 NLL（全历史消融臂权重恒 1），
+        # γ 跟踪近期欠/过自信缺口而非平均历史（增量 32 诊断）
+        ws = self._fit_weights(n)
 
         def loss(log_gamma: float) -> float:
             gamma = math.exp(log_gamma)
             total = 0.5 * lam * log_gamma ** 2
-            for dist, cat in hist:
+            for (dist, cat), wgt in zip(hist, ws):
                 powered = {c: max(p, 1e-12) ** gamma
                            for c, p in dist.items()}
                 q = powered.get(cat, 1e-12) / sum(powered.values())
-                total -= math.log(max(q, 1e-12))
+                total -= wgt * math.log(max(q, 1e-12))
             return total
 
         lo, hi = math.log(self.TEMPERATURE_MIN), \

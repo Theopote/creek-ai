@@ -68,6 +68,13 @@ class SystemConfig:
     # Platt 拟合/作用于温度后置信度残差；False 为增量 21
     # 并行口径消融臂（Platt 原始置信度），只供归因对照。
     serial_calibration: bool = True
+    # 校准遗忘加权（增量 33，附录草案 E.8）：γ 与 Platt 拟合
+    # 按样本年龄指数衰减（半衰期 200 条，事前约定未扫描，
+    # 计调参 1 次）；False 为全历史拟合消融臂（增量 32 前
+    # 口径逐字复现）。依据增量 32 诊断：全历史拟合滞后于
+    # 非平稳学习者的当前校准缺口。G calibration=False 两级
+    # 同关，不受影响。
+    calibration_forgetting: bool = True
     # 多目标仲裁（增量 13，O1 裁决草案 docs/o1-arbitration-draft.md）：
     # True 为四维需求账本 Pareto 前沿选择（硬约束先行、余量决定
     # 探索幅度）；False 为消融回退标量加权（原 score 口径，硬约束
@@ -121,7 +128,8 @@ class TanjieAgent:
         self.semantic = M.SemanticMemory()
         self.uncertainty = M.UncertaintyEstimator(
             calibration_enabled=config.calibration,
-            temperature_enabled=config.temperature_calibration)
+            temperature_enabled=config.temperature_calibration,
+            forgetting_enabled=config.calibration_forgetting)
         self.evaluation = M.EvaluationHarness()
         self.safety = M.SafetyConstraints()
         self.social = M.SocialLearningInterface()
