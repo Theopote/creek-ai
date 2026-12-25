@@ -112,9 +112,9 @@ class TestProtocolV13Frozen(unittest.TestCase):
         items = {i["item"]: i for i in check_gate4.collect()}
         self.assertEqual(items["protocol_v1.3_frozen"]["status"],
                          "satisfied")
-        # v1.4 附录仍未冻结、封存哈希仍未登记，如实 blocked
+        # v1.4 附录增量 35 已冻结 satisfied；封存哈希仍未登记
         self.assertEqual(
-            items["protocol_v1.4_appendix_frozen"]["status"], "blocked")
+            items["protocol_v1.4_appendix_frozen"]["status"], "satisfied")
         self.assertEqual(
             items["sealed_combo_hash_registered"]["status"], "blocked")
 

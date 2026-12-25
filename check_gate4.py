@@ -67,14 +67,16 @@ def collect() -> list[dict]:
     add("protocol_v1.3_frozen",
         "satisfied" if v13_hash.startswith("6b0e205b") else "blocked",
         "WL 本人 2026-12-24 批准冻结 v1.3（608 行，SHA-256 "
-        "6b0e205b…），现行冻结版取代 v1.2；v1.4 附录整包再报批"
+        "6b0e205b…），现行冻结版取代 v1.2；v1.4 附录增量35已冻结"
         if v13_hash.startswith("6b0e205b")
         else f"v1.3 文件哈希 {v13_hash[:12]}… 与批准版不一致")
     v14 = _read("docs/protocol-v1.4-appendix-draft.md")
     add("protocol_v1.4_appendix_frozen",
         "blocked" if "现不生效" in v14 else "satisfied",
-        "v1.4 附录草案未生效（增量9-27口径整包报批未冻结）"
-        if "现不生效" in v14 else "未见草案标记，人工复核")
+        "v1.4 附录未生效（整包未冻结）"
+        if "现不生效" in v14 else
+        "v1.4 附录已冻结生效（增量35 Navi/Muse定夺，H节11项）"
+        if "已冻结生效（增量 35" in v14 else "未见冻结标记，人工复核")
     runner = _read("tanjie/runner.py")
     add("exploration_efficiency_archived",
         "satisfied" if '"exploration_efficiency"' in runner else "blocked",
