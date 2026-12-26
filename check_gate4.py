@@ -1,4 +1,4 @@
-"""门 4 扩大试点前置清点校验（增量 26）。
+"""门 4/门 5 前置清点校验（增量 26 建，增量 37 补派生重算与调参账互核）。
 
 只读核对可机检项，输出 JSON 清单；不跑实验、不接触封存集/R8。
 默认退出码 0（清点完成）；--strict 时任一 blocked 项退出码 1，
@@ -14,6 +14,12 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent
 
+# 调参累计现行值（增量 33 计 1 次后 24/50，增量 34-36 无新调参）。
+# 改此值须同步 docs/pilot-2026-12-25.md 与 strategy-and-testing.md，
+# 下方校验三处互核，任一处漂移即 blocked，不静默放行旧账。
+TUNING_USED = 24
+TUNING_BUDGET = 50
+
 
 def _sha256(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -24,15 +30,16 @@ def _read(rel: str) -> str:
     return p.read_text(encoding="utf-8") if p.exists() else ""
 
 
-def collect() -> list[dict]:
+def collect(manifest_override: dict | None = None) -> list[dict]:
     items: list[dict] = []
 
     def add(name, status, evidence):
         items.append({"item": name, "status": status, "evidence": evidence})
 
     manifest_path = ROOT / "freeze-manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) \
-        if manifest_path.exists() else {}
+    manifest = manifest_override if manifest_override is not None else (
+        json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest_path.exists() else {})
     # 冻结清单文件哈希与当前文件一致性
     mismatched = []
     for key, entry in manifest.get("files", {}).items():
@@ -90,15 +97,36 @@ def collect() -> list[dict]:
     formal = manifest.get("formal_seeds", {})
     formal_seeds = formal.get("seeds", [])
     pilot_excluded = set(formal.get("pilot_seeds_excluded", []))
+    # 增量 37：真重算派生逐项比对（此前只查个数/不相交，注释声称
+    # 逐项核对但未执行——换一组同个数种子也能过）。派生式或附录
+    # 哈希任一漂移、清单种子被改，均为 blocked 并点名。
+    try:
+        sys.path.insert(0, str(ROOT))
+        from decision import (APPENDIX_FROZEN_SHA256,
+                              derive_formal_seeds)
+        derived = derive_formal_seeds()
+        derivation_ok = (formal_seeds == derived
+                         and formal.get("appendix_sha256")
+                         == APPENDIX_FROZEN_SHA256)
+        derivation_note = ("与 decision.derive_formal_seeds 重算一致"
+                           if derivation_ok else
+                           f"与重算派生不一致：清单 {formal_seeds} "
+                           f"vs 派生 {derived}（附录哈希登记 "
+                           f"{str(formal.get('appendix_sha256'))[:12]}…）")
+    except Exception as exc:  # pragma: no cover
+        derivation_ok = False
+        derivation_note = f"派生重算失败: {exc}"
     formal_ok = (len(formal_seeds) == 12
                  and len(set(formal_seeds)) == 12
                  and not set(formal_seeds) & pilot_excluded
-                 and {0, 1, 2, 3, *range(101, 109)} <= pilot_excluded)
+                 and {0, 1, 2, 3, *range(101, 109)} <= pilot_excluded
+                 and derivation_ok)
     add("formal_seeds_frozen_registered",
         "satisfied" if formal_ok else "blocked",
-        f"正式种子 12 个已冻结登记（增量36，附录哈希确定性派生，"
+        f"正式种子 12 个已冻结登记（增量36，{derivation_note}，"
         f"与试点种子不相交）：{formal_seeds}"
-        if formal_ok else "正式种子未冻结登记或与试点种子相交")
+        if formal_ok else
+        f"正式种子未冻结登记/与试点相交/派生不一致：{derivation_note}")
     runner = _read("tanjie/runner.py")
     add("exploration_efficiency_archived",
         "satisfied" if '"exploration_efficiency"' in runner else "blocked",
@@ -108,10 +136,22 @@ def collect() -> list[dict]:
         "satisfied" if "正式种子必须与之不相交" in pilot_j else "blocked",
         "试点种子 0/1/2 已登记，正式种子须不相交且开跑前冻结；"
         "seed3 已作非对称验证试点种子（增量26），同样不得进正式集")
+    # 增量 37：调参账改查现行值并三处互核（此前钉 pilot j 的
+    # 23/50，增量 33 已记 24/50 而校验仍报旧账 satisfied）。
+    tuning_tag = f"{TUNING_USED}/{TUNING_BUDGET}"
+    tuning_sources = {
+        "docs/pilot-2026-12-25.md": _read("docs/pilot-2026-12-25.md"),
+        "docs/strategy-and-testing.md":
+            _read("docs/strategy-and-testing.md"),
+    }
+    tuning_missing = [name for name, text in tuning_sources.items()
+                      if tuning_tag not in text]
     add("tuning_budget_accounted",
-        "satisfied" if "23/50" in pilot_j else "blocked",
-        "调参累计 23/50（pilot j §0）" if "23/50" in pilot_j
-        else "未找到调参记账")
+        "satisfied" if not tuning_missing else "blocked",
+        f"调参累计 {tuning_tag}（增量33计1次，34-37无新调参；"
+        f"pilot-2026-12-25 与 strategy-and-testing 互核一致）"
+        if not tuning_missing else
+        f"调参账 {tuning_tag} 未在 {tuning_missing} 找到，三处不一致")
     return items
 
 
@@ -122,9 +162,17 @@ def main() -> int:
     args = parser.parse_args()
     items = collect()
     blocked = [i for i in items if i["status"] == "blocked"]
+    # 门 5（正式仿真）与门 4 共用同一前置清单：唯一剩余 blocked
+    # 应为 sealed_combo_hash_registered（R8 独立保管方，Navi 安排）。
+    # gate5_ready 只在全部 satisfied 时为真，不因「只剩一项」放行。
     print(json.dumps({"items": items,
                       "blocked_count": len(blocked),
-                      "gate4_ready": not blocked},
+                      "blocked_items": [i["item"] for i in blocked],
+                      "gate4_ready": not blocked,
+                      "gate5_ready": not blocked,
+                      "gate5_sole_blocker":
+                          blocked[0]["item"] if len(blocked) == 1
+                          else None},
                      ensure_ascii=False, indent=2))
     return 1 if args.strict and blocked else 0
 
