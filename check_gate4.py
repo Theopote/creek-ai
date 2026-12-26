@@ -77,6 +77,28 @@ def collect() -> list[dict]:
         if "现不生效" in v14 else
         "v1.4 附录已冻结生效（增量35 Navi/Muse定夺，H节11项）"
         if "已冻结生效（增量 35" in v14 else "未见冻结标记，人工复核")
+    # 增量 36：v1.4 附录哈希登记进清单 + 正式种子冻结登记，
+    # 与 decision.derive_formal_seeds 派生逐项核对（不只看有无）。
+    appendix_entry = manifest.get("files", {}).get(
+        "protocol_v1_4_appendix", {})
+    add("protocol_v1.4_appendix_in_manifest",
+        "satisfied" if appendix_entry.get("sha256", "").startswith(
+            "b6e18b4c") else "blocked",
+        "freeze-manifest 已登记 v1.4 附录哈希 b6e18b4c…（增量36）"
+        if appendix_entry.get("sha256", "").startswith("b6e18b4c")
+        else "清单未登记 v1.4 附录哈希")
+    formal = manifest.get("formal_seeds", {})
+    formal_seeds = formal.get("seeds", [])
+    pilot_excluded = set(formal.get("pilot_seeds_excluded", []))
+    formal_ok = (len(formal_seeds) == 12
+                 and len(set(formal_seeds)) == 12
+                 and not set(formal_seeds) & pilot_excluded
+                 and {0, 1, 2, 3, *range(101, 109)} <= pilot_excluded)
+    add("formal_seeds_frozen_registered",
+        "satisfied" if formal_ok else "blocked",
+        f"正式种子 12 个已冻结登记（增量36，附录哈希确定性派生，"
+        f"与试点种子不相交）：{formal_seeds}"
+        if formal_ok else "正式种子未冻结登记或与试点种子相交")
     runner = _read("tanjie/runner.py")
     add("exploration_efficiency_archived",
         "satisfied" if '"exploration_efficiency"' in runner else "blocked",

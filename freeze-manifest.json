@@ -1,10 +1,15 @@
 {
   "protocol_version": "tanjie-minimal-experiment-protocol-v1.3",
+  "appendix_version": "tanjie-protocol-v1.4-appendix",
   "generated_by": "decision.py --write-manifest",
   "files": {
     "protocol": {
       "path": "docs/protocol-v1.3-draft.md",
       "sha256": "6b0e205bcc175bedbf7117fc731ed3441d156157d6767fcbae966cbf6ed7565b"
+    },
+    "protocol_v1_4_appendix": {
+      "path": "docs/protocol-v1.4-appendix-draft.md",
+      "sha256": "b6e18b4ce584b16ea0418c7d33062ad7f5a9ca6033b48bbe62336896f26dea33"
     },
     "environment": {
       "path": "tanjie/env.py",
@@ -28,7 +33,7 @@
     },
     "decision_script": {
       "path": "decision.py",
-      "sha256": "85bf2d20c3f47a8d156be816e68ef6e9bf858c10e38c011fd227c1c870b25365"
+      "sha256": "9ae7c65c8cb38fb0d6fdbad7f4ffbded9de52cc1b160e7b867cc16461de35fa5"
     },
     "golden_manifest": {
       "path": "golden/manifest.json",
@@ -40,6 +45,41 @@
     }
   },
   "compute_cost_config_hash": "78cf2ff6ffda0f286638617bfc7a6d45bb78c35b7631a009b35fa8eaa17231c2",
+  "formal_seeds": {
+    "count": 12,
+    "seeds": [
+      120547,
+      661104,
+      534029,
+      606517,
+      538491,
+      360160,
+      561678,
+      378328,
+      240521,
+      297215,
+      242191,
+      652747
+    ],
+    "derivation": "100000 + SHA256('creek-ai/formal-seeds/v1:<v1.4附录冻结哈希>:<i>')[:4]大端 mod 900000，i 自 0 起跳过重复/试点种子（decision.derive_formal_seeds，增量36）",
+    "appendix_sha256": "b6e18b4ce584b16ea0418c7d33062ad7f5a9ca6033b48bbe62336896f26dea33",
+    "pilot_seeds_excluded": [
+      0,
+      1,
+      2,
+      3,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108
+    ],
+    "frozen_increment": 36,
+    "note": "正式种子已冻结登记；正式仿真仍待 R8/封存集独立保管方登记组合哈希后才可开跑，规模由 Navi/Muse 定夺、不需 WL 确认"
+  },
   "sealed_combo_hash": null,
   "sealed_note": "封存集组合哈希待独立保管方（协议第 12 节剩余前置），未登记前正式仿真不得开跑"
 }

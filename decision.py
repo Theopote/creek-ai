@@ -5,7 +5,9 @@
 SHA-256 6b0e205bcc175bedbf7117fc731ed3441d156157d6767fcbae966cbf6ed7565b），
 取代 v1.2 为现行冻结版；冻结文本文件仍为 docs/protocol-v1.3-draft.md
 （文件名含 draft 为历史命名，文本一字未改以保哈希）。v1.4 附录
-（增量 9-27 口径）整包再报批，未冻结前为代码层约定。
+已于增量 35 定夺冻结（681 行，SHA-256 b6e18b4c…），增量 36 起
+其哈希与正式种子登记进 freeze-manifest.json 并由核验钉住；
+R8/封存集独立保管方仍未关闭，正式仿真仍不得开跑。
 
 读 runner 归档 JSON（run-<system>-seed<master>.json，可传目录或
 文件列表），输出六维判定 JSON。判定口径：
@@ -68,8 +70,17 @@ DIMENSIONS = {
     "energy": (None, "energy_used", True, None),
 }
 PRIMARY = ("intervention_prediction", "transfer")
+APPENDIX_VERSION = "tanjie-protocol-v1.4-appendix"
+APPENDIX_FROZEN_SHA256 = (
+    "b6e18b4ce584b16ea0418c7d33062ad7f5a9ca6033b48bbe62336896f26dea33")
+# 试点种子永不进正式集（增量 26/29-31 登记）：0/1/2/3 与门 4 的
+# 101-108。正式种子由冻结附录哈希确定性派生（增量 36），派生式
+# 写死在 derive_formal_seeds，事后换种子即清单核验失败。
+PILOT_SEEDS_EXCLUDED = (0, 1, 2, 3, *range(101, 109))
+FORMAL_SEED_COUNT = 12
 MANIFEST_FILES = {
     "protocol": "docs/protocol-v1.3-draft.md",
+    "protocol_v1_4_appendix": "docs/protocol-v1.4-appendix-draft.md",
     "environment": "tanjie/env.py",
     "rules": "tanjie/rules.py",
     "metrics": "tanjie/metrics.py",
@@ -341,6 +352,29 @@ def decide(archives: dict) -> dict:
                                "缺失维度不判成立；冒烟归档判定不构成证据"}
 
 
+def derive_formal_seeds(appendix_sha256: str = APPENDIX_FROZEN_SHA256,
+                        count: int = FORMAL_SEED_COUNT) -> list[int]:
+    """正式种子确定性派生（增量 36 冻结登记）。
+
+    seed_i = 100000 + (SHA256("creek-ai/formal-seeds/v1:"
+    "<附录冻结哈希>:<i>") 前 4 字节大端) mod 900000，i 自 0 起，
+    重复或落入试点排除集则 i 继续递增跳过。种子绑冻结文本：
+    附录改一字哈希即变、种子集随之失效，须重新冻结登记，
+    不能在见过试点结果后挑种子。派生不构成任何结果证据。
+    """
+    seeds: list[int] = []
+    i = 0
+    while len(seeds) < count:
+        digest = hashlib.sha256(
+            f"creek-ai/formal-seeds/v1:{appendix_sha256}:{i}"
+            .encode("utf-8")).digest()
+        seed = 100000 + int.from_bytes(digest[:4], "big") % 900000
+        if seed not in seeds and seed not in PILOT_SEEDS_EXCLUDED:
+            seeds.append(seed)
+        i += 1
+    return seeds
+
+
 def build_freeze_manifest(root: Path = ROOT) -> dict:
     files = {}
     for name, rel in MANIFEST_FILES.items():
@@ -348,11 +382,36 @@ def build_freeze_manifest(root: Path = ROOT) -> dict:
         files[name] = {"path": rel,
                        "sha256": hashlib.sha256(p.read_bytes()).hexdigest()
                        if p.exists() else None}
+    # 重写清单不得静默抹掉独立保管方已登记的封存组合哈希：
+    # 既有清单有值则原样保留（增量 36 防呆，此前重写即清零）。
+    sealed = None
+    existing = root / "freeze-manifest.json"
+    if existing.exists():
+        try:
+            sealed = json.loads(
+                existing.read_text(encoding="utf-8")).get(
+                    "sealed_combo_hash")
+        except (ValueError, OSError):
+            sealed = None
     return {"protocol_version": PROTOCOL_VERSION,
+            "appendix_version": APPENDIX_VERSION,
             "generated_by": "decision.py --write-manifest",
             "files": files,
             "compute_cost_config_hash": compute_cost_config_hash(),
-            "sealed_combo_hash": None,
+            "formal_seeds": {
+                "count": FORMAL_SEED_COUNT,
+                "seeds": derive_formal_seeds(),
+                "derivation": "100000 + SHA256('creek-ai/formal-seeds/"
+                              "v1:<v1.4附录冻结哈希>:<i>')[:4]大端 "
+                              "mod 900000，i 自 0 起跳过重复/试点种子"
+                              "（decision.derive_formal_seeds，增量36）",
+                "appendix_sha256": APPENDIX_FROZEN_SHA256,
+                "pilot_seeds_excluded": list(PILOT_SEEDS_EXCLUDED),
+                "frozen_increment": 36,
+                "note": "正式种子已冻结登记；正式仿真仍待 R8/封存集"
+                        "独立保管方登记组合哈希后才可开跑，规模由 "
+                        "Navi/Muse 定夺、不需 WL 确认"},
+            "sealed_combo_hash": sealed,
             "sealed_note": "封存集组合哈希待独立保管方（协议第 12 节"
                            "剩余前置），未登记前正式仿真不得开跑"}
 
@@ -364,11 +423,35 @@ def verify_freeze_manifest(root: Path = ROOT) -> list[str]:
     recorded = json.loads(path.read_text(encoding="utf-8"))
     current = build_freeze_manifest(root)
     problems = []
-    for name, entry in recorded.get("files", {}).items():
-        now = current["files"].get(name, {}).get("sha256")
+    # 双向比对：清单缺项（如旧清单无 v1.4 附录）或多项都点名，
+    # 不得只查清单里有的条目而静默放过缺登记（增量 36）。
+    recorded_files = recorded.get("files", {})
+    for name in sorted(set(current["files"]) - set(recorded_files)):
+        problems.append(f"{name}: 清单缺登记（当前应为 "
+                        f"{current['files'][name]['path']}）")
+    for name in sorted(set(recorded_files) - set(current["files"])):
+        problems.append(f"{name}: 清单多出未知登记")
+    for name, entry in recorded_files.items():
+        if name not in current["files"]:
+            continue
+        now = current["files"][name].get("sha256")
+        if entry.get("path") != current["files"][name]["path"]:
+            problems.append(f"{name}: 清单路径 {entry.get('path')} != "
+                            f"当前 {current['files'][name]['path']}")
         if entry.get("sha256") != now:
             problems.append(f"{name} ({entry.get('path')}): 清单 "
                             f"{entry.get('sha256')} != 当前 {now}")
+    appendix_now = current["files"]["protocol_v1_4_appendix"]["sha256"]
+    if appendix_now != APPENDIX_FROZEN_SHA256:
+        problems.append("protocol_v1_4_appendix 当前哈希 != 增量35"
+                        f"冻结哈希 {APPENDIX_FROZEN_SHA256}")
+    if recorded.get("protocol_version") != PROTOCOL_VERSION:
+        problems.append("protocol_version 不一致")
+    if recorded.get("appendix_version") != APPENDIX_VERSION:
+        problems.append("appendix_version 缺登记或不一致")
+    if recorded.get("formal_seeds") != current["formal_seeds"]:
+        problems.append("formal_seeds 缺登记或与冻结派生不一致"
+                        "（换种子须重新冻结登记并留痕）")
     if recorded.get("compute_cost_config_hash") != \
             current["compute_cost_config_hash"]:
         problems.append("compute_cost_config_hash 不一致")
