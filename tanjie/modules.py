@@ -77,9 +77,11 @@ class StructuralCausalModel(Module):
     真实部分：变量/边集合、来源标注、干预预测接口 P(y|do(x)) 形式、
     残差计算、隐藏类别联合后验（增量 9，见下）。占位部分：结构方程
     用经验计数分布代替，未做一般因果发现。
-    TODO(O3): 潜状态到因果变量映射的干预一致性测试未定义（规格 9.4/9.7）；
-    初稿因果变量直接取可见属性，未通过一致性测试的变量本不应进入 do 演算，
-    此为已知简化，正式版须补测试门控。
+    O3（增量 38）：干预一致性三子测试已定义
+    （tanjie/intervention_consistency.py，docs/o3-intervention-consistency.md）；
+    审计确认本类条件变量 color/shape/mass/hidden 后验分格均无 do 接口、
+    结构性不通过——此处预测是条件预测 P(y|属性,动作)，不是 P(y|do(属性))。
+    门控尚未接入预测/留档路径，O3 未关闭。
 
     隐藏类别后验（增量 9，灵感来源 ntps-proto M6 隐藏源剖面推断，
     见 docs/inspiration-ntps.md）：对每物体维护隐藏类别（基数 2，
