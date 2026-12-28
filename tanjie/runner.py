@@ -16,6 +16,7 @@ from typing import Optional
 from . import costs, metrics
 from .agent import SystemConfig, TanjieAgent
 from .modules import StructuralCausalModel, summarize_fork_diagnostics
+from .intervention_consistency import gate_archive
 from .env import MAX_STEPS, GridWorldEnv, make_agent_interface
 from .rules import rule_type_diversity
 from .types import canonical_hash
@@ -613,6 +614,9 @@ def run_experiment(system: str, master_seed: int = 0,
         "failure_cases_worst10pct": [
             {"stage": e["stage"], "seed": e["seed"], "brier": e["brier"]}
             for e in worst],
+        # O3 门控留档（增量 39）：每次运行工件携带变量审计与
+        # do 声称机检依据；只留档，不改变预测/判定路径。
+        "o3_gate_archive": gate_archive(),
         "tuning_log": [],
         "compute_cost_config_version": costs.COMPUTE_COST_CONFIG_VERSION,
         "compute_cost_config_hash": costs.compute_cost_config_hash(),

@@ -71,7 +71,7 @@ tanjie/
   systems.py      八系统版本配置 A/B-vis/B-oracle/C/D/E/F/G（协议第 3 节）
   runner.py       四关实验运行器与留档工件（协议第 5、8 节）
   sealed.py       封存集/R8 独立保管方接口占位（协议 10.1，不实现内容）
-  intervention_consistency.py O3 干预一致性三子测试与变量审计（增量 38）
+  intervention_consistency.py O3 干预一致性三子测试、变量审计与门控留档（增量 38–39）
 tests/
   test_rules.py   七类规则各 ≥5 用例
   test_env.py     确定性/代价/预算/预测登记
@@ -301,8 +301,12 @@ python3 decision.py --verify-manifest       # 核验冻结哈希清单
   docs/o3-intervention-consistency.md）。审计结论：当前 SCM
   条件变量 color/shape/mass/hidden 后验分格均无 do 接口、
   结构性不通过，现有「干预预测」实为条件预测
-  P(y|属性,动作)；held/位置有 do 接口未送测。门控尚未接入
-  预测/留档路径，O3 未关闭。
+  P(y|属性,动作)；held/位置有 do 接口未送测。增量 39 门控
+  接入留档：runner 每次运行工件携带 o3_gate_archive（阈值
+  标注先验线非校准线、分格粒度预写死、do_claims_allowed
+  当前为空），check_do_claim 对未通过变量的 do 声称机检
+  拒绝并点名；预测路径本身未改、条件预测照常运行，O3
+  未关闭。下一候选：held/位置真实送测或 O2 残差归因定义。
 
 协议内部冲突裁决（已写入协议 v1.1 并冻结，2026-12-23）：
 1. 简单难度允许 R1/R2 重复、谓词不同；跨难度比较须报告规则类型

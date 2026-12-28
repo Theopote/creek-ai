@@ -240,3 +240,66 @@ def audit_current_scm_variables() -> list[dict]:
                     "do_interface": do_interface,
                     "verdict": verdict, "reason": reason})
     return out
+
+
+# --- 增量 39：门控接留档 + do 声称机检 ---
+# Mlin 增量 38 审核两点采纳：阈值标注先验线非校准线；分格粒度
+# 预写死防变相调参（改粒度 = 改定义，须留痕并计调参账）。
+
+GRANULARITY = {
+    "context": "episode_id（回合标识；不得事后合并/拆分 context）",
+    "outcome": "离散结果类别原值（不合并类别）",
+    "non_descendant": "声明变量离散原值（不分箱）",
+    "do_value": "do 接口实际设定值原值",
+}
+
+
+def gate_archive(extra_reports: Optional[list[dict]] = None) -> dict:
+    """每次运行工件携带的 O3 门控留档（增量 39）。
+
+    只留档与机检，不改变预测路径：当前 SCM 预测在留档中明示为
+    条件预测而非 do 预测；do_claims_allowed 只含三子测试全 pass
+    的变量（当前为空）。extra_reports 为 evaluate() 报告，可把
+    未来 held/position 送测结果并入同一留档格式。
+    """
+    rows = audit_current_scm_variables()
+    reports = list(extra_reports or [])
+    allowed = sorted(r["variable"] for r in reports
+                     if r.get("verdict") == PASS)
+    return {
+        "gate": "o3_intervention_consistency",
+        "thresholds": {
+            "min_per_value": THRESHOLDS.min_per_value,
+            "min_compliance": THRESHOLDS.min_compliance,
+            "min_per_context": THRESHOLDS.min_per_context,
+            "max_tv_invariance": THRESHOLDS.max_tv_invariance,
+            "max_tv_modularity": THRESHOLDS.max_tv_modularity,
+            "threshold_kind": "prior_not_calibrated",
+            "threshold_note": ("先验线：事前约定，未用试点/正式数据"
+                               "校准；改阈值须留痕并计调参账"),
+        },
+        "granularity": dict(GRANULARITY),
+        "variable_audit": rows,
+        "submitted_reports": reports,
+        "do_claims_allowed": allowed,
+        "prediction_claim": (
+            "conditional_not_do：当前 SCM 预测为 P(y|属性,动作)，"
+            "不得表述为 P(y|do(属性))；仅 do_claims_allowed 内"
+            "变量可作 do 声称"),
+        "note": "逐项判定，不合成总分；证据不足永不通过；O3 未关闭",
+    }
+
+
+def check_do_claim(archive: dict, variable: str) -> dict:
+    """机检一条 do 声称：变量不在 do_claims_allowed 即拒绝并点名。"""
+    allowed = archive.get("do_claims_allowed", [])
+    if variable in allowed:
+        return {"variable": variable, "allowed": True,
+                "reason": "三子测试全 pass，已在留档 do_claims_allowed"}
+    audit = {r["variable"]: r for r in archive.get("variable_audit", [])}
+    row = audit.get(variable)
+    reason = (row["reason"] if row else
+              "未送测/未通过三子测试，证据不足永不通过")
+    return {"variable": variable, "allowed": False,
+            "verdict": row["verdict"] if row else INSUFFICIENT,
+            "reason": f"do 声称被拒：{reason}"}

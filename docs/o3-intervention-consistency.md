@@ -67,3 +67,17 @@ insufficient_evidence，证据不足永不通过；三项全 pass 才 pass。
   不证明任何真实变量能通过。
 - O2（残差归因可辨识性）仍未定义，是 O 系列下一项；其判别性
   干预设计可复用本文件的记录格式。
+
+## 增量 39：门控接留档（2026-12-28）
+
+采纳 Mlin 增量 38 审核：下一增量先门控接留档再 O2；阈值
+标注先验线非校准线；分格粒度预写死防变相调参。落地：
+`gate_archive()` 随 runner 每次运行工件输出
+（`o3_gate_archive`），含阈值（`prior_not_calibrated`）、
+粒度（context=回合标识、outcome/非后代/do 值均原值不合并
+不分箱；改粒度=改定义须留痕计调参）、变量审计、
+`do_claims_allowed`（仅三子测试全 pass 者，当前为空）与
+`prediction_claim=conditional_not_do`。`check_do_claim`
+机检 do 声称，未通过者拒绝并点名 verdict 与原因。
+边界：只接留档与声称机检，未改预测路径、未送测
+held/position，O3 未关闭；无新跑、无新调参（24/50）。
