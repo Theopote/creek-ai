@@ -79,9 +79,11 @@ class StructuralCausalModel(Module):
     用经验计数分布代替，未做一般因果发现。
     O3（增量 38）：干预一致性三子测试已定义
     （tanjie/intervention_consistency.py，docs/o3-intervention-consistency.md）；
-    审计确认本类条件变量 color/shape/mass/hidden 后验分格均无 do 接口、
-    结构性不通过——此处预测是条件预测 P(y|属性,动作)，不是 P(y|do(属性))。
-    门控尚未接入预测/留档路径，O3 未关闭。
+    审计确认本类条件变量 color/shape/hidden 后验分格无 do 接口、
+    结构性不通过——此处预测是条件预测 P(y|属性,动作)，不是
+    P(y|do(属性))；mass 增量 43 获得 adjust_mass 真 do 接口并
+    送测通过三子测试，但预测路径未改写为 do 演算。门控已接
+    留档（增量 39–40），O3 未关闭。
 
     隐藏类别后验（增量 9，灵感来源 ntps-proto M6 隐藏源剖面推断，
     见 docs/inspiration-ntps.md）：对每物体维护隐藏类别（基数 2，

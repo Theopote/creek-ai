@@ -56,6 +56,14 @@ def action_cost(action: Action, obj: Optional[WorldObject]) -> float:
         return 3.0 + (obj.mass if obj else 1)
     if action.type == "toggle":
         return 2.0
+    if action.type == "adjust_mass":
+        # 加减负重（增量 43）：基础价 2 + 质量档变化量；非法档
+        # 位在 _execute 拒绝并按非法动作扣 1（step 统一处理）。
+        if obj is not None and isinstance(action.mass_value, int) \
+                and not isinstance(action.mass_value, bool) \
+                and 1 <= action.mass_value <= 3:
+            return 2.0 + abs(action.mass_value - obj.mass)
+        return 1.0
     return 1.0
 
 
@@ -540,6 +548,22 @@ class GridWorldEnv:
                         "effect_dx": r.params["effect_dx"],
                     })
                     firings.append("R5-scheduled")
+            self._check_r4(firings)
+            return None
+        if action.type == "adjust_mass":
+            # mass 真 do 接口（增量 43）：加减负重只改质量档
+            # （1–3），不触 color/shape/hidden/位置/held；随后
+            # 规则引擎按新质量结算——R4 区域总质量边沿判定用
+            # 新档（push/lift 代价亦按新档计，见 action_cost）。
+            # held 物体亦可加减负重，R4 区域总质量只计未 held
+            # 物体，放下后按新档参与结算。
+            if action.mass_value is None:
+                return "missing_mass_value"
+            if isinstance(action.mass_value, bool) \
+                    or not isinstance(action.mass_value, int) \
+                    or not 1 <= action.mass_value <= 3:
+                return "invalid_mass_value"
+            obj.mass = action.mass_value
             self._check_r4(firings)
             return None
         return "unknown_action"

@@ -88,12 +88,14 @@ class TestO3Gate(unittest.TestCase):
 
     def test_current_scm_variables_have_no_do_interface(self):
         rows = {r["variable"]: r for r in audit_current_scm_variables()}
-        for name in ("color", "shape", "mass", "hidden_posterior_bin"):
+        for name in ("color", "shape", "hidden_posterior_bin"):
             self.assertEqual(rows[name]["verdict"], FAIL, name)
             self.assertIsNone(rows[name]["do_interface"], name)
-        # held/位置有 do 接口但未送测：证据不足，不冒充通过
-        for name in ("held", "position"):
+        # held/位置有 do 接口但未送测：证据不足，不冒充通过。
+        # mass 增量 43 获得 adjust_mass 接口，同理无报告不放行。
+        for name in ("held", "position", "mass"):
             self.assertEqual(rows[name]["verdict"], INSUFFICIENT, name)
+            self.assertIsNotNone(rows[name]["do_interface"], name)
 
 
 if __name__ == "__main__":

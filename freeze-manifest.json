@@ -13,7 +13,7 @@
     },
     "environment": {
       "path": "tanjie/env.py",
-      "sha256": "2810841898f4446ba2f0b2a04998402064d4b2228a47dd68c9095228a0f96378"
+      "sha256": "d9dcec714f27400d02d55768dbf944fa462c15a795ee10b5a2b87b1586fb5415"
     },
     "rules": {
       "path": "tanjie/rules.py",

@@ -303,3 +303,23 @@ do 值跨回合不可比、R3 间隙闭合占格）修正留痕，未改阈值/
 可 do，O3 未关闭。下一项：条件变量真 do 接口或降级声称。
 无新调参，累计仍 24/50；门 5 唯一 blocked 仍 R8/封存集
 独立保管方，正式仿真不开跑。
+
+## 18. 增量 43 判断（2026-12-29，mass 真 do 接口）
+
+**继续，有界段 3/15，do 声称第二步过门。** mass 经
+adjust_mass 加减负重获得真 do 接口（只改质量档 1–3，
+R4 区域总质量与 push/lift 代价按新质量结算，构造 stated
+case 钉住），协议事前写死（种子 0–3、context=回合标识、
+outcome=lift 审计代价真值、非后代预注册
+color/shape/held/position、阈值先验线未改），记录由
+runner 工件链同步产生并带 runner_chain 绑定字段，可独立
+复核。mass 三子测试全 pass（compliance 1.0、worst TV
+0.0），probe 工件 do_claims_allowed=['mass']；color/shape/
+hidden 仍无 do 接口，普通留档不冒充通过。env 变更使
+freeze-manifest environment 哈希重登记，协议/附录/正式
+种子不变。边界：资格目标范围内（R4 边沿不可达）证明
+设定可靠性/映射稳定/非后代不变，不证明下游位移效应
+跨 context 不变，预测路径未改写为 do 演算，O3 未关闭。
+有界计划第 2 节两项完成，下一项 O2 残差归因定义。无新
+调参，累计仍 24/50；门 5 唯一 blocked 仍 R8/封存集
+独立保管方，正式仿真不开跑。

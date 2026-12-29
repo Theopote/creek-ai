@@ -18,15 +18,24 @@ def canonical_hash(payload: Any) -> str:
 
 @dataclass
 class Action:
-    """动作。type ∈ observe/wait/push/lift/drop/toggle（协议 1.2）。"""
+    """动作。type ∈ observe/wait/push/lift/drop/toggle/adjust_mass。
+
+    adjust_mass（增量 43，mass 真 do 接口）：加减负重把目标物体
+    质量档设为 mass_value（1–3），只改质量档；规则引擎随后按
+    新质量结算（R4 区域总质量、push/lift 代价）。协议 1.2 原
+    动作集无此动作，属有界段 do 接口改造，留痕于
+    docs/o3-intervention-consistency.md 增量 43 节。
+    """
 
     type: str
     obj_id: Optional[int] = None
     direction: Optional[tuple[int, int]] = None  # (dx, dy) 单位向量
     cell: Optional[tuple[int, int]] = None
+    mass_value: Optional[int] = None  # adjust_mass 目标质量档 1–3
 
     def is_intervention(self) -> bool:
-        return self.type in ("push", "lift", "drop", "toggle")
+        return self.type in ("push", "lift", "drop", "toggle",
+                             "adjust_mass")
 
     def to_dict(self) -> dict:
         return asdict(self)

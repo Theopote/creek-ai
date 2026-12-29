@@ -71,7 +71,7 @@ tanjie/
   systems.py      八系统版本配置 A/B-vis/B-oracle/C/D/E/F/G（协议第 3 节）
   runner.py       四关实验运行器与留档工件（协议第 5、8 节）
   sealed.py       封存集/R8 独立保管方接口占位（协议 10.1，不实现内容）
-  intervention_consistency.py O3 干预一致性三子测试、变量审计、门控留档、报告来源绑定与 held/position 送测（增量 38–42）
+  intervention_consistency.py O3 干预一致性三子测试、变量审计、门控留档、报告来源绑定与 held/position/mass 送测（增量 38–43）
 tests/
   test_rules.py   七类规则各 ≥5 用例
   test_env.py     确定性/代价/预算/预测登记
@@ -319,6 +319,14 @@ python3 decision.py --verify-manifest       # 核验冻结哈希清单
   color/shape/mass）：记录由 runner 工件链同步产生并绑定
   审计日志与真值快照，三子测试全 pass，probe 工件
   do_claims_allowed=['held','position']；SCM 条件变量仍无
+  do 接口，普通运行留档不冒充送测结论，O3 未关闭。增量 43
+  mass 真 do 接口（有界段 3/15，adjust_mass 加减负重只改
+  质量档、R4 与 push/lift 代价按新质量结算；协议
+  o3-mass-probe-v1 事前写死：种子 0–3、context=回合标识、
+  outcome=lift 审计代价真值、非后代预注册
+  color/shape/held/position）：记录由 runner 工件链同步
+  产生并带 runner_chain 绑定字段，三子测试全 pass，probe
+  工件 do_claims_allowed=['mass']；color/shape/hidden 仍无
   do 接口，普通运行留档不冒充送测结论，O3 未关闭。增量 41
   有界继续定夺（Navi 2026-12-29，计划
   docs/bounded-continuation-plan.md）：10–15 个增量内走到

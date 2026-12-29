@@ -146,3 +146,50 @@ do 接口的设定可靠性/映射稳定/非后代不变，不证明下游
 SCM 条件变量可 do；O3 未关闭。下一项：至少一个条件变量
 真 do 接口过三子测，或明确做不到并降级声称（有界计划
 第 2 节第 2 项）。
+
+## 增量 43：mass 真 do 接口送测（2026-12-29，有界段 3/15）
+
+有界计划第 2 节第 2 项落地：至少一个条件变量获得真 do
+接口并过三子测。mass 经新动作 `adjust_mass` 加减负重获得
+接口——只改目标质量档（1–3，非法档位具名拒绝、状态不变、
+按非法动作扣 1），不触 color/shape/hidden/位置/held；规则
+引擎随后按新质量结算：R4 区域总质量边沿判定用新档，
+push/lift 代价按新档计（构造 stated case 钉住 R4 跨阈值
+触发/解除/再触发与代价读数）。智能体动作选择未接入此
+动作，预测路径未改写为 do 演算。
+
+协议事前写死于 `runner.O3_MASS_PROBE_PROTOCOL`
+（`o3-mass-probe-v1`，哈希 fda727aa…）：种子为已登记试点
+种子 0/1/2/3，context=回合标识 episode-{seed} 不合并；
+do 值 {3,1} 交替，每回合每 do 值 4 次、共每 do 值 16 条。
+trial 序列 adjust_mass(do) → lift → drop 回原格；outcome
+用环境真值——do 后 lift 的审计代价（3+新质量，代价引擎按
+新质量结算的读数），observed 为 adjust 后真值质量档；非
+后代预注册 target_color/shape/held/position（adjust 后
+真值快照）。目标资格（初始状态判定）：原格整列上方无物体、
+drop 稳定、任一 R4 在目标质量取最大值 3 时区域总质量仍
+< theta（probe 内 R4 边沿不可达，position 非后代声明在此
+资格范围内成立）；声称范围限于满足资格的目标，不外推 R4
+边沿/被压等情形。送测记录绑 runner 工件链字段补述：每条
+provenance 带 `runner_chain`（artifact 名、protocol_id/
+protocol_hash、episode_seed、initial_state_hash、audit_steps
+清单、单条 record_digest），与审计日志步号、真值快照一并
+由 `verify_o3_mass_probe_artifact` 独立复核，篡改任一处
+具名不一致（增量 42 工件同理绑审计步/快照/初始哈希，
+字段形态以本节为准）。
+
+结果：mass 三子测试全 pass（compliance 1.0、不变性/模块性
+worst TV 0.0），probe 工件 `do_claims_allowed=['mass']`，
+工件摘要 1d75f3fe…；color/shape/hidden 后验仍无 do 接口、
+do 声称照常拒绝。普通运行留档不并入送测报告时
+do_claims_allowed 仍为空，不冒充已送测。env.py 变更使
+freeze-manifest environment 哈希重登记（d9dcec71…），协议/
+v1.4 附录/正式种子不变，清单核验通过。未改阈值、未换
+种子、未计调参（累计仍 24/50）。
+
+边界：outcome 为代价引擎对新质量的真值读数，证明 mass
+do 接口的设定可靠性/映射稳定/非后代不变（资格范围内），
+不证明下游位移效应（如 R4 边沿移动、push 位移）跨规则
+context 不变，更不证明 color/shape/hidden 可 do；O3
+未关闭。有界计划第 2 节两项（held/position 送测、条件
+变量真 do）至此完成，下一项 O2 残差归因定义。

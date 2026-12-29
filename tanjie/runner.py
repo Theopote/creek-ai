@@ -17,7 +17,8 @@ from . import costs, metrics
 from .agent import SystemConfig, TanjieAgent
 from .modules import StructuralCausalModel, summarize_fork_diagnostics
 from .intervention_consistency import (
-    InterventionRecord, evaluate, gate_archive, serialize_record)
+    InterventionRecord, evaluate, gate_archive, records_digest,
+    serialize_record)
 from .env import GRID, MAX_STEPS, GridWorldEnv, make_agent_interface
 from .rules import rule_type_diversity
 from .types import Action, canonical_hash
@@ -895,6 +896,285 @@ def write_o3_probe_artifact(artifact: dict,
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     path = out / "o3-held-position-probe.json"
+    path.write_text(json.dumps(artifact, ensure_ascii=False, indent=2,
+                               default=str), encoding="utf-8")
+    return path
+
+
+# ---------- 增量 43：mass 真 do 接口送测（O3 三子测试） ----------
+# 有界段 41–55 第 3 个增量。mass 经 adjust_mass 加减负重获得
+# 真 do 接口（只改质量档 1–3，R4/push/lift 代价按新质量结算，
+# 见 env._execute）。协议事前写死在本常量（改种子/context 分格/
+# 目标选择/非后代清单/outcome 口径 = 改定义，须留痕并计调参
+# 账；本增量未扫种子、未调阈值，调参累计仍 24/50）：
+# - context = 回合标识 episode-{seed}，种子为已登记试点种子
+#   0/1/2/3（与正式种子不相交），不合并/拆分 context；
+# - do 值 {1, 3} 交替（3 先行），每回合每 do 值 4 次、4 回合
+#   共每 do 值 16 条（满足 min_per_context=4/min_per_value=8）；
+# - outcome 用环境真值：do 后 lift 目标的审计代价（3+新质量，
+#   代价引擎按新质量结算的真值读数），不用内部估计；observed
+#   为 adjust 后 env 真值质量档；
+# - 非后代预注册 target_color/shape/held/position（adjust 后
+#   真值快照）：adjust_mass 只写质量档，R1/R2/R3/R5/R6/R7 无
+#   路径改写四者；R4 可经区域总质量移动 effect_color 物体，
+#   故资格规则排除 R4 边沿可达目标（见 target_selection），
+#   声称范围限于该资格，不外推 R4 边沿情形（R4 按新质量
+#   结算本身由 tests/test_increment43.py 构造 stated case 钉住）；
+# - 记录由本 runner 函数在 env.step 同步产生，provenance 带
+#   runner_chain 字段绑定工件链：artifact 名、protocol_id/
+#   protocol_hash、episode 种子与 initial_state_hash、审计步号
+#   清单、单条记录摘要；工件带整体摘要，
+#   verify_o3_mass_probe_artifact 独立复核，篡改记录/快照/
+#   审计/链字段/自报 verdict 任一处具名不一致。合成记录不经
+#   此链不算送测证据（增量 40 边界）。
+O3_MASS_PROBE_PROTOCOL = {
+    "protocol_id": "o3-mass-probe-v1",
+    "seeds": [0, 1, 2, 3],
+    "context": "episode-{seed}（回合标识，不合并/拆分）",
+    "trials_per_do_value_per_episode": 4,
+    "do_values": [3, 1],
+    "do_interface": (
+        "adjust_mass 加减负重：只改目标质量档为 do 值（1/3），"
+        "不触 color/shape/hidden/位置/held；R4 区域总质量与 "
+        "push/lift 代价按新质量结算"),
+    "target_selection": (
+        "按 id 升序首个合格物体：原格 A 整列上方无物体（lift 后"
+        "无 R3 倒塌落入 A）、A drop 稳定，且任一 R4 规则在目标"
+        "质量取最大值 3 时区域总质量仍 < theta（probe 内 R4 "
+        "边沿不可达，position 非后代声明在此资格范围内成立）；"
+        "无合格目标的回合具名排除、不换种子补位。声称范围限于"
+        "满足此资格的目标，不外推 R4 边沿/被压等情形"),
+    "trial_sequence": (
+        "adjust_mass(do) -> lift（outcome 读数）-> drop 回原格 A；"
+        "do 值 3/1 交替"),
+    "outcome": (
+        "do 后 lift 目标的审计代价真值（3+新质量档），原值不"
+        "合并类别；observed 为 adjust 后 env 真值质量档"),
+    "non_descendants_preregistered": [
+        "target_color", "target_shape", "target_held",
+        "target_position"],
+    "non_descendant_rationale": (
+        "adjust_mass 只写质量档；其余规则无路径改写 color/"
+        "shape/held，position 仅 R4 边沿可移动而资格规则已排除"
+        "边沿可达"),
+    "runner_chain_fields": [
+        "artifact", "protocol_id", "protocol_hash", "episode_seed",
+        "initial_state_hash", "audit_steps", "record_digest"],
+    "thresholds": "intervention_consistency.THRESHOLDS 先验线，未改",
+}
+
+
+def _select_o3_mass_probe_target(env: GridWorldEnv):
+    """按预注册规则选 mass 送测 target；无合格者返回 None。"""
+    for obj in sorted(env.objects, key=lambda o: o.id):
+        if obj.held:
+            continue
+        if any(q.x == obj.x and q.y < obj.y and not q.held
+               for q in env.objects):
+            continue  # 整列上方有物体：lift 后 R3 可能落入 A
+        if not _o3_drop_stable(env, obj.x, obj.y):
+            continue
+        r4_reachable = False
+        for rule in env.rules:
+            if rule.type != "R4":
+                continue
+            zone, theta = rule.params["zone"], rule.params["theta"]
+            total_max = sum(
+                (3 if q.id == obj.id else q.mass)
+                for q in env.objects if not q.held and (
+                    (q.x < GRID // 2) if zone == "left"
+                    else (q.x >= GRID // 2)))
+            if total_max >= theta:
+                r4_reachable = True
+        if r4_reachable:
+            continue
+        return obj, (obj.x, obj.y)
+    return None
+
+
+def run_o3_mass_probe(seeds: Optional[list[int]] = None) -> dict:
+    """mass 真实送测：记录由 runner 工件链同步产生。
+
+    每回合在真实 env（采样规则集照常生效）上执行
+    adjust_mass/lift/drop 序列，observed/outcome/非后代全部取
+    env 真值快照与审计代价；报告经 evaluate 三子测试后并入
+    gate_archive，三子测试全 pass 才放行 mass do 声称。动作
+    失败不隐藏：记录照常生成、compliance 按真值计，失败进
+    provenance。
+    """
+    seeds = list(O3_MASS_PROBE_PROTOCOL["seeds"]
+                 if seeds is None else seeds)
+    trials = O3_MASS_PROBE_PROTOCOL["trials_per_do_value_per_episode"]
+    protocol_hash = canonical_hash(O3_MASS_PROBE_PROTOCOL)
+    episodes, mass_records = [], []
+    for seed in seeds:
+        env = GridWorldEnv(stage="intervene")
+        env.reset(seed=seed, rule_set_id=f"o3-mass-probe-{seed}")
+        context = f"episode-{seed}"
+        initial_hash = canonical_hash({
+            "rules": [(r.rule_id, r.type, r.predicate, r.params)
+                      for r in env.rules],
+            "objects": [(o.id, o.x, o.y, o.color, o.shape, o.mass,
+                         o.hidden) for o in env.objects]})
+        selected = _select_o3_mass_probe_target(env)
+        if selected is None:
+            episodes.append({
+                "seed": seed, "context": context,
+                "initial_state_hash": initial_hash,
+                "excluded": "no_eligible_target：无合格目标，具名排除"
+                            "不换种子补位",
+                "audit_log": [], "provenance": []})
+            continue
+        target, cell_a = selected
+        provenance: list[dict] = []
+
+        def _step(action: Action) -> dict:
+            before = _o3_truth(env, target.id)
+            env.step(action)
+            audit = env.audit_log[-1]
+            return {"action": action.to_dict(), "step": audit.step,
+                    "error": audit.error, "cost": audit.cost,
+                    "rule_firings": list(audit.rule_firings),
+                    "before": before,
+                    "after": _o3_truth(env, target.id)}
+
+        for _ in range(trials):
+            for do_value in O3_MASS_PROBE_PROTOCOL["do_values"]:
+                steps = [
+                    _step(Action("adjust_mass", obj_id=target.id,
+                                 mass_value=do_value)),
+                    _step(Action("lift", obj_id=target.id)),
+                    _step(Action("drop", obj_id=target.id,
+                                 cell=cell_a)),
+                ]
+                adjusted = steps[0]["after"]
+                rec = InterventionRecord(
+                    target="mass", do_value=do_value,
+                    observed_value=adjusted["mass"], context=context,
+                    outcome=steps[1]["cost"],
+                    non_descendants={
+                        "target_color": adjusted["color"],
+                        "target_shape": adjusted["shape"],
+                        "target_held": adjusted["held"],
+                        "target_position": (adjusted["x"],
+                                            adjusted["y"])})
+                serialized = serialize_record(rec)
+                provenance.append({
+                    "variable": "mass", "context": context,
+                    "target_id": target.id,
+                    "record": serialized, "steps": steps,
+                    "outcome_source": "env_truth_snapshot+audit_cost",
+                    # 送测记录绑 runner 工件链字段（增量 43 补述）：
+                    # 记录出自哪份工件/哪版协议/哪回合初始状态/
+                    # 哪些审计步，及单条记录摘要，均可独立复核。
+                    "runner_chain": {
+                        "artifact": "o3_mass_probe",
+                        "protocol_id":
+                            O3_MASS_PROBE_PROTOCOL["protocol_id"],
+                        "protocol_hash": protocol_hash,
+                        "episode_seed": seed,
+                        "initial_state_hash": initial_hash,
+                        "audit_steps": [s["step"] for s in steps],
+                        "record_digest": records_digest([serialized]),
+                    }})
+                mass_records.append(rec)
+        episodes.append({
+            "seed": seed, "context": context,
+            "initial_state_hash": initial_hash,
+            "target_id": target.id, "cell_a": list(cell_a),
+            "rule_types": [r.type for r in env.rules],
+            "interventions_used": env.interventions_used,
+            "audit_log": [a.to_dict() for a in env.audit_log],
+            "provenance": provenance})
+    reports = [evaluate("mass", mass_records)]
+    artifact = {
+        "artifact": "o3_mass_probe",
+        "protocol": dict(O3_MASS_PROBE_PROTOCOL),
+        "protocol_hash": protocol_hash,
+        "episodes": episodes,
+        "reports": reports,
+        "o3_gate_archive": gate_archive(reports),
+        "note": ("记录由 runner 在 env.step 同步产生并绑定审计日志、"
+                 "真值快照与 runner_chain 字段；mass 通过只证明其 "
+                 "do 接口一致性（资格目标范围内），不证明 "
+                 "color/shape/hidden 可 do，O3 未关闭"),
+    }
+    artifact["artifact_digest"] = canonical_hash(artifact)
+    return artifact
+
+
+def verify_o3_mass_probe_artifact(artifact: dict) -> dict:
+    """独立复核 mass 送测工件：摘要/协议/审计步/真值快照/链字段。
+
+    任一处不一致具名列入 problems，ok=False；不采信工件自报
+    verdict，报告经 gate_archive 从记录重算（增量 40 纪律）。
+    """
+    problems: list[str] = []
+    body = {k: v for k, v in artifact.items()
+            if k != "artifact_digest"}
+    if artifact.get("artifact_digest") != canonical_hash(body):
+        problems.append("artifact_digest_mismatch")
+    if artifact.get("protocol_hash") != canonical_hash(
+            artifact.get("protocol")):
+        problems.append("protocol_hash_mismatch")
+    for ep in artifact.get("episodes", []):
+        audit_by_step = {a["step"]: a for a in ep.get("audit_log", [])}
+        for prov in ep.get("provenance", []):
+            chain = prov.get("runner_chain", {})
+            if chain.get("artifact") != "o3_mass_probe" \
+                    or chain.get("protocol_id") != artifact.get(
+                        "protocol", {}).get("protocol_id") \
+                    or chain.get("protocol_hash") != artifact.get(
+                        "protocol_hash") \
+                    or chain.get("episode_seed") != ep.get("seed") \
+                    or chain.get("initial_state_hash") != ep.get(
+                        "initial_state_hash") \
+                    or chain.get("audit_steps") != [
+                        s["step"] for s in prov["steps"]] \
+                    or chain.get("record_digest") != records_digest(
+                        [prov["record"]]):
+                problems.append(
+                    f"{ep['context']}:runner_chain_mismatch")
+            for step in prov["steps"]:
+                audit = audit_by_step.get(step["step"])
+                if audit is None:
+                    problems.append(
+                        f"{ep['context']}:step{step['step']}_not_in_audit")
+                elif audit["action"] != step["action"] \
+                        or audit["cost"] != step["cost"]:
+                    problems.append(
+                        f"{ep['context']}:step{step['step']}_audit_mismatch")
+            rec = prov["record"]
+            adjusted = prov["steps"][0]["after"]
+            if rec["observed_value"][1] != adjusted["mass"]:
+                problems.append(
+                    f"{ep['context']}:observed_mass_snapshot_mismatch")
+            if rec["outcome"][1] != prov["steps"][1]["cost"]:
+                problems.append(
+                    f"{ep['context']}:outcome_cost_mismatch")
+            nd = rec["non_descendants"]
+            if (nd["target_color"][1] != adjusted["color"]
+                    or nd["target_shape"][1] != adjusted["shape"]
+                    or nd["target_held"][1] != adjusted["held"]
+                    or tuple(v[1] for v in nd["target_position"][1])
+                    != (adjusted["x"], adjusted["y"])):
+                problems.append(
+                    f"{ep['context']}:non_descendant_snapshot_mismatch")
+    recomputed = gate_archive(artifact.get("reports", []))
+    if recomputed["do_claims_allowed"] != artifact.get(
+            "o3_gate_archive", {}).get("do_claims_allowed"):
+        problems.append("do_claims_allowed_mismatch")
+    if recomputed["rejected_reports"]:
+        problems.append("reports_rejected_on_recompute")
+    return {"ok": not problems, "problems": problems,
+            "do_claims_allowed": recomputed["do_claims_allowed"]}
+
+
+def write_o3_mass_probe_artifact(artifact: dict,
+                                 out_dir: str | Path) -> Path:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / "o3-mass-probe.json"
     path.write_text(json.dumps(artifact, ensure_ascii=False, indent=2,
                                default=str), encoding="utf-8")
     return path

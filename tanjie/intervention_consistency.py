@@ -27,12 +27,15 @@ insufficient_evidence -> 总判定 insufficient_evidence（证据
 依据（取舍见 docs/o3-intervention-consistency.md）：Pearl 的
 模块性/自治性（干预只替换目标变量的结构方程）、Peters 等的
 不变性原则、因果表征学习中干预一致性的可辨识性讨论。本模块
-只做审计判定，不改变现有预测路径：当前 SCM 的条件变量
-（color/shape/mass/hidden 后验分格）经 audit_current_scm_variables
-核查均无 do 接口、结构性不通过——即现有「干预预测」实为
-条件预测 P(y|属性, 动作)，不是 P(y|do(属性))。门控已接留档（增量 39–40），held/position 已真实送测并
-通过三子测试（增量 42，runner 工件链记录）；SCM 条件变量
-仍无 do 接口，O3 未关闭。
+只做审计判定，不改变现有预测路径：SCM 条件变量中
+color/shape/hidden 后验分格经 audit_current_scm_variables
+核查无 do 接口、结构性不通过——现有「干预预测」实为
+条件预测 P(y|属性, 动作)，不是 P(y|do(属性))。门控已接
+留档（增量 39–40），held/position 已真实送测并通过三子
+测试（增量 42，runner 工件链记录）；mass 于增量 43 获得
+真 do 接口（adjust_mass 加减负重只改质量档），其 do 声称
+仍须送测报告三子测试全 pass 才放行，普通留档不冒充通过。
+O3 未关闭。
 """
 from __future__ import annotations
 
@@ -285,15 +288,19 @@ def evaluate(variable: str, records: list[InterventionRecord],
 def audit_current_scm_variables() -> list[dict]:
     """核查当前 SCM 条件变量的 do 接口（对照 env 动作集）。
 
-    env 动作 observe/wait/push/lift/drop/toggle 中没有任何动作能
-    设定 color/shape/mass，hidden 后验分格是推断量更无 do 接口；
-    故四者结构性不通过可操纵性。held/位置可由 lift/drop/push
-    部分设定，是首批可真正送测的候选，但当前未进 SCM 条件集。
+    env 动作中没有任何动作能设定 color/shape，hidden 后验分格
+    是推断量更无 do 接口；故三者结构性不通过可操纵性。mass
+    于增量 43 获得 adjust_mass 真 do 接口（加减负重只改质量
+    档 1–3，规则引擎按新质量结算），held/位置可由
+    lift/drop/push 部分设定；三者均须送测报告三子测试全 pass
+    才进 do_claims_allowed，无报告时判定 insufficient_evidence，
+    不冒充通过。
     """
     rows = [
         ("color", "SCM 条件变量", None),
         ("shape", "SCM 条件变量", None),
-        ("mass", "SCM 条件变量（条件节点）", None),
+        ("mass", "SCM 条件变量（条件节点）",
+         "adjust_mass（加减负重，只改质量档 1–3）"),
         ("hidden_posterior_bin", "SCM 条件变量（增量 24 候选）", None),
         ("held", "未进 SCM 条件集", "lift/drop"),
         ("position", "未进 SCM 条件集", "push/drop（受阻挡/占用约束）"),
