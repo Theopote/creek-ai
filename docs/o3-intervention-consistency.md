@@ -81,3 +81,26 @@ insufficient_evidence，证据不足永不通过；三项全 pass 才 pass。
 机检 do 声称，未通过者拒绝并点名 verdict 与原因。
 边界：只接留档与声称机检，未改预测路径、未送测
 held/position，O3 未关闭；无新跑、无新调参（24/50）。
+
+## 增量 40：报告绑定来源记录（2026-12-29）
+
+Mlin 增量 39 审核点名假绿面属实：`gate_archive(extra_reports=
+[{"variable": "color", "verdict": "pass"}])` 曾实测把 color
+放进 `do_claims_allowed`——自报 verdict 即放行依据。修复：
+`evaluate()` 报告携带序列化来源记录（`records`，值按
+[类型名, 原值] 编码防 1 与 "1" 撞摘要）与 `records_digest`
+（SHA-256）；`gate_archive` 逐份校验——缺记录
+（missing_source_records）、摘要不符
+（records_digest_mismatch）、记录 target 与 variable 不符
+（record_target_mismatch）、自报 verdict 与从记录重算不一致
+（verdict_mismatch）者进 `rejected_reports` 具名拒绝，
+`check_do_claim` 拒绝理由点名送审被拒；`submitted_reports`
+存重算报告而非自报原件；同一变量多份被接受报告须全部
+pass 才放行，防挑一份 pass 送审。
+
+诚实边界：摘要只证明「报告与所附记录一致、verdict 由这些
+记录重算得出」，**不证明记录来自真实环境运行**——合成记录
+照样能自洽通过。记录来源真实性靠 runner 工件链与
+held/position 真实送测增量（记录须由运行产生并随工件
+留档），在此之前 do_claims_allowed 为空的现状不变、O3
+未关闭。无新跑、无新调参（24/50）。

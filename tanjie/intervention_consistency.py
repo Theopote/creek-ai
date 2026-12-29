@@ -36,6 +36,8 @@ insufficient_evidence -> 总判定 insufficient_evidence（证据
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Hashable, Optional
@@ -69,6 +71,67 @@ class InterventionRecord:
     context: str                        # 回合/环境抽样/时段标识
     outcome: Optional[Hashable] = None  # 结果变量取值；None=未观测
     non_descendants: dict = field(default_factory=dict)  # 声明的非后代实测值
+
+
+# --- 增量 40：报告绑定来源记录，门控重算不采信自报 verdict ---
+# Mlin 增量 39 审核点名假绿面：extra_reports 只带 verdict 即可
+# 进 do_claims_allowed（伪造 {"variable":"color","verdict":"pass"}
+# 曾实测放行）。修复：evaluate 报告携带序列化来源记录与其
+# SHA-256 摘要；gate_archive 逐份校验摘要并从记录重算 verdict，
+# 自报 verdict 与重算不一致、缺记录或摘要不符者进
+# rejected_reports 具名拒绝，永不放行。边界：摘要只绑「报告与
+# 所附记录一致」，不证明记录来自真实环境运行——记录来源真实性
+# 仍靠运行工件链（runner 留档）与 held/position 真实送测增量。
+
+def _encode_value(v: Any) -> list:
+    """可哈希值的确定性编码（类型名 + 原值），防 1 与 "1" 撞摘要。"""
+    if isinstance(v, bool) or v is None or isinstance(v, (str, int, float)):
+        return [type(v).__name__, v]
+    if isinstance(v, tuple):
+        return ["tuple", [_encode_value(x) for x in v]]
+    return [type(v).__name__, repr(v)]
+
+
+def serialize_record(r: InterventionRecord) -> dict:
+    return {
+        "target": r.target,
+        "do_value": _encode_value(r.do_value),
+        "observed_value": (None if r.observed_value is None
+                           else _encode_value(r.observed_value)),
+        "context": r.context,
+        "outcome": (None if r.outcome is None
+                    else _encode_value(r.outcome)),
+        "non_descendants": {k: _encode_value(v) for k, v in
+                            sorted(r.non_descendants.items())},
+    }
+
+
+def records_digest(serialized: list[dict]) -> str:
+    payload = json.dumps(serialized, sort_keys=True,
+                         ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _decode_value(enc: Any) -> Hashable:
+    type_name, value = enc
+    if type_name == "tuple":
+        return tuple(_decode_value(x) for x in value)
+    if type_name in ("str", "int", "float", "bool", "NoneType"):
+        return value
+    return value  # 未知类型按编码原样（repr 字符串）参与判定
+
+
+def deserialize_record(d: dict) -> InterventionRecord:
+    return InterventionRecord(
+        target=d["target"],
+        do_value=_decode_value(d["do_value"]),
+        observed_value=(None if d["observed_value"] is None
+                        else _decode_value(d["observed_value"])),
+        context=d["context"],
+        outcome=(None if d["outcome"] is None
+                 else _decode_value(d["outcome"])),
+        non_descendants={k: _decode_value(v) for k, v in
+                         d["non_descendants"].items()})
 
 
 def _tv_distance(a: Counter, b: Counter) -> float:
@@ -210,6 +273,11 @@ def evaluate(variable: str, records: list[InterventionRecord],
             "max_tv_modularity": thresholds.max_tv_modularity,
         },
         "n_records": len(recs),
+        # 增量 40：来源记录与摘要随报告走，门控据此重算，
+        # 自报 verdict 本身不构成放行依据。
+        "records": [serialize_record(r) for r in recs],
+        "records_digest": records_digest(
+            [serialize_record(r) for r in recs]),
         "note": "逐项判定，不合成总分；证据不足永不通过",
     }
 
@@ -261,11 +329,57 @@ def gate_archive(extra_reports: Optional[list[dict]] = None) -> dict:
     条件预测而非 do 预测；do_claims_allowed 只含三子测试全 pass
     的变量（当前为空）。extra_reports 为 evaluate() 报告，可把
     未来 held/position 送测结果并入同一留档格式。
+
+    增量 40（Mlin 增量 39 审核假绿面）：不采信报告自报 verdict。
+    每份 extra_report 必须携带来源 records 与 records_digest；
+    摘要不符、缺记录、记录 target 与 variable 不符、或自报
+    verdict 与从记录重算不一致者，进 rejected_reports 具名
+    拒绝。submitted_reports 存重算报告而非自报原件。同一变量
+    多份被接受报告须全部 pass 才放行（一份 fail 即不放行，
+    防挑一份 pass 送审）。摘要只绑报告与所附记录一致，不证明
+    记录来自真实环境运行。
     """
     rows = audit_current_scm_variables()
-    reports = list(extra_reports or [])
-    allowed = sorted(r["variable"] for r in reports
-                     if r.get("verdict") == PASS)
+    reports, rejected = [], []
+    for rep in extra_reports or []:
+        var = rep.get("variable") if isinstance(rep, dict) else None
+        serialized = rep.get("records") if isinstance(rep, dict) else None
+        if not var or not isinstance(serialized, list) or not serialized:
+            rejected.append({"variable": var,
+                             "reason": "missing_source_records：报告未携带"
+                                       "来源记录，自报 verdict 不采信"})
+            continue
+        if rep.get("records_digest") != records_digest(serialized):
+            rejected.append({"variable": var,
+                             "reason": "records_digest_mismatch：摘要与"
+                                       "所附记录不一致"})
+            continue
+        try:
+            recs = [deserialize_record(d) for d in serialized]
+        except (KeyError, TypeError, ValueError) as exc:
+            rejected.append({"variable": var,
+                             "reason": f"records_unreadable：{exc!r}"})
+            continue
+        if any(r.target != var for r in recs):
+            rejected.append({"variable": var,
+                             "reason": "record_target_mismatch：记录 "
+                                       "target 与报告 variable 不符"})
+            continue
+        recomputed = evaluate(var, recs)
+        if rep.get("verdict") != recomputed["verdict"]:
+            rejected.append({
+                "variable": var,
+                "claimed_verdict": rep.get("verdict"),
+                "recomputed_verdict": recomputed["verdict"],
+                "reason": "verdict_mismatch：自报 verdict 与从来源"
+                          "记录重算不一致"})
+            continue
+        reports.append(recomputed)
+    by_var: dict[str, list[str]] = defaultdict(list)
+    for r in reports:
+        by_var[r["variable"]].append(r["verdict"])
+    allowed = sorted(v for v, vs in by_var.items()
+                     if all(x == PASS for x in vs))
     return {
         "gate": "o3_intervention_consistency",
         "thresholds": {
@@ -281,6 +395,7 @@ def gate_archive(extra_reports: Optional[list[dict]] = None) -> dict:
         "granularity": dict(GRANULARITY),
         "variable_audit": rows,
         "submitted_reports": reports,
+        "rejected_reports": rejected,
         "do_claims_allowed": allowed,
         "prediction_claim": (
             "conditional_not_do：当前 SCM 预测为 P(y|属性,动作)，"
@@ -298,8 +413,13 @@ def check_do_claim(archive: dict, variable: str) -> dict:
                 "reason": "三子测试全 pass，已在留档 do_claims_allowed"}
     audit = {r["variable"]: r for r in archive.get("variable_audit", [])}
     row = audit.get(variable)
-    reason = (row["reason"] if row else
-              "未送测/未通过三子测试，证据不足永不通过")
+    rejected = [r for r in archive.get("rejected_reports", [])
+                if r.get("variable") == variable]
+    if rejected:
+        reason = f"送审报告被拒（{rejected[0]['reason']}）"
+    else:
+        reason = (row["reason"] if row else
+                  "未送测/未通过三子测试，证据不足永不通过")
     return {"variable": variable, "allowed": False,
             "verdict": row["verdict"] if row else INSUFFICIENT,
             "reason": f"do 声称被拒：{reason}"}

@@ -71,7 +71,7 @@ tanjie/
   systems.py      八系统版本配置 A/B-vis/B-oracle/C/D/E/F/G（协议第 3 节）
   runner.py       四关实验运行器与留档工件（协议第 5、8 节）
   sealed.py       封存集/R8 独立保管方接口占位（协议 10.1，不实现内容）
-  intervention_consistency.py O3 干预一致性三子测试、变量审计与门控留档（增量 38–39）
+  intervention_consistency.py O3 干预一致性三子测试、变量审计、门控留档与报告来源绑定（增量 38–40）
 tests/
   test_rules.py   七类规则各 ≥5 用例
   test_env.py     确定性/代价/预算/预测登记
@@ -306,7 +306,13 @@ python3 decision.py --verify-manifest       # 核验冻结哈希清单
   标注先验线非校准线、分格粒度预写死、do_claims_allowed
   当前为空），check_do_claim 对未通过变量的 do 声称机检
   拒绝并点名；预测路径本身未改、条件预测照常运行，O3
-  未关闭。下一候选：held/位置真实送测或 O2 残差归因定义。
+  未关闭。增量 40 堵 Mlin 增量 39 审核点名的假绿面：送审
+  报告须携带来源记录与 SHA-256 摘要，门控从记录重算
+  verdict、不采信自报（伪造 verdict-only 报告曾实测可放行，
+  现具名拒绝进 rejected_reports；同一变量多份报告须全
+  pass 才放行）。摘要只绑报告与所附记录一致，不证明记录
+  来自真实环境运行。下一候选：held/位置真实送测（记录须
+  由 runner 工件链产生）或 O2 残差归因定义。
 
 协议内部冲突裁决（已写入协议 v1.1 并冻结，2026-12-23）：
 1. 简单难度允许 R1/R2 重复、谓词不同；跨难度比较须报告规则类型
