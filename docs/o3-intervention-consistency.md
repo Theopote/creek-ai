@@ -104,3 +104,45 @@ pass 才放行，防挑一份 pass 送审。
 held/position 真实送测增量（记录须由运行产生并随工件
 留档），在此之前 do_claims_allowed 为空的现状不变、O3
 未关闭。无新跑、无新调参（24/50）。
+
+## 增量 42：held/position 真实送测（2026-12-29，有界段 2/15）
+
+协议事前写死于 `runner.O3_PROBE_PROTOCOL`
+（`o3-held-position-probe-v1`，哈希 2aad1546…）：种子为已登记
+试点种子 0/1/2/3，context=回合标识 episode-{seed} 不合并；
+每回合每 do 值 4 次、共每 do 值 16 条记录。outcome 用环境
+真值位移（env.objects 前后快照），不用内部估计；非后代
+预注册 target_color/shape/mass（env 动作与 R1–R7 只移动
+物体/切换 held/排延迟，无路径改写属性）。记录由
+`runner.run_o3_held_position_probe` 在 env.step 同步产生，
+provenance 绑定回合审计日志步号与真值快照，工件带整体
+摘要（d7745845…）；`verify_o3_probe_artifact` 独立复核，
+篡改记录/快照/审计/自报 verdict 任一处具名不一致。
+
+送测形态：held do(True)=lift、do(False)=drop 回原格 A；
+position 以 A 为原点，do((1,0))=lift 后 drop 东邻格 B、
+do((0,0))=drop 回 A。目标资格（初始状态判定）：A/B 整列
+上方无物体、A/B drop 稳定、B 与 A 同左右半区、R4 不因
+held 切换边沿触发；按 id 升序首个合格者，无合格回合具名
+排除不换种子。声称范围限于满足资格的目标，不外推被压/
+被支撑等情形。四回合目标依次 id 2/2/4/1，规则集照常生效
+（含 R4/R3 的 episode-0），每回合 24 次干预、动作零失败。
+
+结果：held 与 position 三子测试全 pass（compliance 1.0、
+不变性/模块性 worst TV 0.0），probe 工件
+`do_claims_allowed=['held','position']`；color/shape/mass/
+hidden 后验仍无 do 接口、do 声称照常拒绝。普通运行留档
+不并入送测报告时 do_claims_allowed 仍为空，不冒充已送测。
+
+留痕：初版协议试跑暴露两处设计缺陷——position 用绝对格
+作 do 值跨回合不可比（每值只出现于一个 context，不变性
+结构性 insufficient）；目标上方间隙物体经 R3 间隙闭合
+落入原格致 drop 失败（held compliance 0.875）。修正为
+相对偏移 do 值 + 整列上方无物体资格后冻结协议正式送测；
+未改阈值、未换种子、未计调参（累计仍 24/50）。边界：
+outcome 为 do 操作本身的真值位移，证明的是 held/position
+do 接口的设定可靠性/映射稳定/非后代不变，不证明下游
+效应（如 probe push 位移）跨规则 context 不变，更不证明
+SCM 条件变量可 do；O3 未关闭。下一项：至少一个条件变量
+真 do 接口过三子测，或明确做不到并降级声称（有界计划
+第 2 节第 2 项）。

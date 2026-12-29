@@ -30,9 +30,9 @@ insufficient_evidence -> 总判定 insufficient_evidence（证据
 只做审计判定，不改变现有预测路径：当前 SCM 的条件变量
 （color/shape/mass/hidden 后验分格）经 audit_current_scm_variables
 核查均无 do 接口、结构性不通过——即现有「干预预测」实为
-条件预测 P(y|属性, 动作)，不是 P(y|do(属性))。把门控接进
-预测/留档路径、或引入真正可 do 的变量（held/位置），是下一
-增量，不在本增量冒充完成。
+条件预测 P(y|属性, 动作)，不是 P(y|do(属性))。门控已接留档（增量 39–40），held/position 已真实送测并
+通过三子测试（增量 42，runner 工件链记录）；SCM 条件变量
+仍无 do 接口，O3 未关闭。
 """
 from __future__ import annotations
 
@@ -380,6 +380,15 @@ def gate_archive(extra_reports: Optional[list[dict]] = None) -> dict:
         by_var[r["variable"]].append(r["verdict"])
     allowed = sorted(v for v, vs in by_var.items()
                      if all(x == PASS for x in vs))
+    # 增量 42：有被接受送测报告的变量，审计行 verdict 以重算
+    # 报告为准（无报告时维持 insufficient，不冒充通过）。
+    for row in rows:
+        verdicts = by_var.get(row["variable"])
+        if verdicts:
+            row["verdict"] = (PASS if all(v == PASS for v in verdicts)
+                              else FAIL if FAIL in verdicts
+                              else INSUFFICIENT)
+            row["reason"] = "送测报告已重算，见 submitted_reports"
     return {
         "gate": "o3_intervention_consistency",
         "thresholds": {

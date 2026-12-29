@@ -16,10 +16,11 @@ from typing import Optional
 from . import costs, metrics
 from .agent import SystemConfig, TanjieAgent
 from .modules import StructuralCausalModel, summarize_fork_diagnostics
-from .intervention_consistency import gate_archive
-from .env import MAX_STEPS, GridWorldEnv, make_agent_interface
+from .intervention_consistency import (
+    InterventionRecord, evaluate, gate_archive, serialize_record)
+from .env import GRID, MAX_STEPS, GridWorldEnv, make_agent_interface
 from .rules import rule_type_diversity
-from .types import canonical_hash
+from .types import Action, canonical_hash
 from .systems import build_agent
 
 STAGES = ("observe", "intervene", "transfer", "shift")
@@ -630,4 +631,270 @@ def write_artifacts(result: dict, out_dir: str | Path) -> Path:
     path = out / f"run-{result['system']}-seed{result['master_seed']}.json"
     path.write_text(json.dumps(result, ensure_ascii=False, indent=2, default=str),
                     encoding="utf-8")
+    return path
+
+
+# ---------- 增量 42：held/position 真实送测（O3 三子测试） ----------
+# 有界段 41–55 第 2 个增量。协议事前写死在本常量（改种子/context
+# 分格/目标选择/非后代清单 = 改定义，须留痕并计调参账；本增量
+# 未扫种子、未调阈值，调参累计仍 24/50）：
+# - context = 回合标识 episode-{seed}，种子为已登记试点种子
+#   0/1/2/3（与正式种子不相交），不合并/拆分 context；
+# - 每回合每 do 值 4 次（满足 min_per_context=4），4 回合共
+#   每 do 值 16 次（满足 min_per_value=8）；
+# - outcome 用环境真值位移（env.objects 前后快照），不用内部估计；
+# - 非后代预注册 target_color/shape/mass：env 全部动作与规则
+#   只移动物体/切换 held/排延迟，无任何路径改写属性，故三者
+#   对 do(held)/do(position) 无因果路径（声明依据，非事后挑选）；
+# - 记录由本 runner 函数在 env.step 同步产生，provenance 绑定
+#   回合审计日志步号与真值快照，工件带整体摘要；
+#   verify_o3_probe_artifact 可独立复核，篡改记录/快照/审计
+#   任一处即点名不一致。合成记录不经此链不算送测证据。
+O3_PROBE_PROTOCOL = {
+    "protocol_id": "o3-held-position-probe-v1",
+    "seeds": [0, 1, 2, 3],
+    "context": "episode-{seed}（回合标识，不合并/拆分）",
+    "trials_per_do_value_per_episode": 4,
+    "target_selection": (
+        "按 id 升序首个合格物体：原格 A 整列上方无物体（防 R3"
+        "间隙闭合落入 A）、A drop 稳定、东邻格 B 空且 B 整列上方"
+        "无物体、B drop 稳定、B 与 A 同左右半区，且任一 R4 规则"
+        "不因 target held 状态切换而边沿触发（初始状态判定）；"
+        "无合格目标的回合具名排除、不换种子补位。声称范围限于"
+        "满足此资格的目标，不外推到被压/被支撑等情形"),
+    "held_do": "do(True)=lift；do(False)=drop 回原格 A",
+    "position_do": (
+        "position 以原格 A 为坐标原点：do((1,0))=lift 后 drop 到"
+        "东邻格 B，do((0,0))=lift 后 drop 回 A（交替序）；绝对格"
+        "跨回合不同、不可比，故 do 值用相对偏移原值"),
+    "outcome": (
+        "held/position 均为 do 操作前后环境真值位移 (dx,dy)"
+        "（position 自 lift 前位置计），原值不合并类别"),
+    "non_descendants_preregistered": [
+        "target_color", "target_shape", "target_mass"],
+    "non_descendant_rationale": (
+        "env 动作与 R1–R7 只移动物体/切换 held/排延迟，无路径"
+        "改写 color/shape/mass"),
+    "thresholds": "intervention_consistency.THRESHOLDS 先验线，未改",
+}
+
+
+def _o3_occupied(env: GridWorldEnv, x: int, y: int) -> bool:
+    return any(o.x == x and o.y == y and not o.held for o in env.objects)
+
+
+def _o3_drop_stable(env: GridWorldEnv, x: int, y: int) -> bool:
+    """drop 到 (x,y) 后不因 R3 间隙闭合下落（初始状态判定）。"""
+    return (y == GRID - 1 or _o3_occupied(env, x, y + 1)
+            or not any(o.x == x and o.y > y and not o.held
+                       for o in env.objects))
+
+
+def _select_o3_probe_target(env: GridWorldEnv):
+    """按预注册规则选 target 与相邻格 B；无合格者返回 None。"""
+    for obj in sorted(env.objects, key=lambda o: o.id):
+        if any(q.x == obj.x and q.y < obj.y and not q.held
+               for q in env.objects):
+            continue  # 整列上方有物体：R3 间隙闭合可能落入 A
+        if not _o3_drop_stable(env, obj.x, obj.y):
+            continue
+        r4_edge = False
+        for rule in env.rules:
+            if rule.type != "R4":
+                continue
+            zone, theta = rule.params["zone"], rule.params["theta"]
+            in_zone = (obj.x < GRID // 2) if zone == "left" \
+                else (obj.x >= GRID // 2)
+            mass_with = sum(
+                q.mass for q in env.objects if not q.held and (
+                    (q.x < GRID // 2) if zone == "left"
+                    else (q.x >= GRID // 2)))
+            mass_without = mass_with - (obj.mass if in_zone else 0)
+            if mass_without < theta <= mass_with:
+                r4_edge = True
+        if r4_edge:
+            continue
+        for dx, dy in ((1, 0),):  # B 恒东邻：do 偏移值跨回合可比
+            bx, by = obj.x + dx, obj.y + dy
+            if not (0 <= bx < GRID and 0 <= by < GRID):
+                continue
+            if (bx < GRID // 2) != (obj.x < GRID // 2):
+                continue
+            if _o3_occupied(env, bx, by):
+                continue
+            if any(q.x == bx and q.y < by and not q.held
+                   for q in env.objects):
+                continue  # B 整列上方有物体：同防间隙闭合占格
+            if not _o3_drop_stable(env, bx, by):
+                continue
+            return obj, (obj.x, obj.y), (bx, by)
+    return None
+
+
+def _o3_truth(env: GridWorldEnv, obj_id: int) -> dict:
+    o = next(q for q in env.objects if q.id == obj_id)
+    return {"x": o.x, "y": o.y, "held": o.held, "color": o.color,
+            "shape": o.shape, "mass": o.mass}
+
+
+def run_o3_held_position_probe(
+        seeds: Optional[list[int]] = None) -> dict:
+    """held/position 真实送测：记录由 runner 工件链同步产生。
+
+    每回合在真实 env（采样规则集照常生效）上执行 lift/drop
+    序列，outcome/observed/非后代全部取 env 真值快照；报告经
+    evaluate 三子测试后并入 gate_archive。动作失败不隐藏：
+    记录照常生成、compliance 按真值计，失败进 provenance。
+    """
+    seeds = list(O3_PROBE_PROTOCOL["seeds"] if seeds is None else seeds)
+    trials = O3_PROBE_PROTOCOL["trials_per_do_value_per_episode"]
+    episodes, held_records, position_records = [], [], []
+    for seed in seeds:
+        env = GridWorldEnv(stage="intervene")
+        env.reset(seed=seed, rule_set_id=f"o3-probe-{seed}")
+        context = f"episode-{seed}"
+        initial_hash = canonical_hash({
+            "rules": [(r.rule_id, r.type, r.predicate, r.params)
+                      for r in env.rules],
+            "objects": [(o.id, o.x, o.y, o.color, o.shape, o.mass,
+                         o.hidden) for o in env.objects]})
+        selected = _select_o3_probe_target(env)
+        if selected is None:
+            episodes.append({
+                "seed": seed, "context": context,
+                "initial_state_hash": initial_hash,
+                "excluded": "no_eligible_target：无合格目标，具名排除"
+                            "不换种子补位",
+                "audit_log": [], "provenance": []})
+            continue
+        target, cell_a, cell_b = selected
+        provenance: list[dict] = []
+
+        def _step(action: Action) -> dict:
+            before = _o3_truth(env, target.id)
+            env.step(action)
+            audit = env.audit_log[-1]
+            return {"action": action.to_dict(), "step": audit.step,
+                    "error": audit.error, "before": before,
+                    "after": _o3_truth(env, target.id)}
+
+        def _record(variable, do_value, observed, outcome, steps):
+            rec = InterventionRecord(
+                target=variable, do_value=do_value,
+                observed_value=observed, context=context,
+                outcome=outcome,
+                non_descendants={
+                    "target_color": steps[-1]["after"]["color"],
+                    "target_shape": steps[-1]["after"]["shape"],
+                    "target_mass": steps[-1]["after"]["mass"]})
+            provenance.append({
+                "variable": variable, "context": context,
+                "target_id": target.id,
+                "record": serialize_record(rec), "steps": steps,
+                "outcome_source": "env_truth_snapshot"})
+            return rec
+
+        for _ in range(trials):
+            steps = [_step(Action("lift", obj_id=target.id))]
+            after = steps[-1]["after"]
+            held_records.append(_record(
+                "held", True, after["held"],
+                (after["x"] - steps[-1]["before"]["x"],
+                 after["y"] - steps[-1]["before"]["y"]), steps))
+            steps = [_step(Action("drop", obj_id=target.id, cell=cell_a))]
+            after = steps[-1]["after"]
+            held_records.append(_record(
+                "held", False, after["held"],
+                (after["x"] - steps[-1]["before"]["x"],
+                 after["y"] - steps[-1]["before"]["y"]), steps))
+        for _ in range(trials):
+            for cell in (cell_b, cell_a):
+                steps = [_step(Action("lift", obj_id=target.id)),
+                         _step(Action("drop", obj_id=target.id,
+                                      cell=cell))]
+                after = steps[-1]["after"]
+                before = steps[0]["before"]
+                position_records.append(_record(
+                    "position",
+                    (cell[0] - cell_a[0], cell[1] - cell_a[1]),
+                    (after["x"] - cell_a[0], after["y"] - cell_a[1]),
+                    (after["x"] - before["x"],
+                     after["y"] - before["y"]), steps))
+        episodes.append({
+            "seed": seed, "context": context,
+            "initial_state_hash": initial_hash,
+            "target_id": target.id, "cell_a": list(cell_a),
+            "cell_b": list(cell_b),
+            "rule_types": [r.type for r in env.rules],
+            "interventions_used": env.interventions_used,
+            "audit_log": [a.to_dict() for a in env.audit_log],
+            "provenance": provenance})
+    reports = [evaluate("held", held_records),
+               evaluate("position", position_records)]
+    artifact = {
+        "artifact": "o3_held_position_probe",
+        "protocol": dict(O3_PROBE_PROTOCOL),
+        "protocol_hash": canonical_hash(O3_PROBE_PROTOCOL),
+        "episodes": episodes,
+        "reports": reports,
+        "o3_gate_archive": gate_archive(reports),
+        "note": ("记录由 runner 在 env.step 同步产生并绑定审计日志"
+                 "与真值快照；held/position 通过只证明其 do 接口"
+                 "一致性，不证明 SCM 条件变量可 do，O3 未关闭"),
+    }
+    artifact["artifact_digest"] = canonical_hash(artifact)
+    return artifact
+
+
+def verify_o3_probe_artifact(artifact: dict) -> dict:
+    """独立复核送测工件：摘要/协议/审计步/真值快照/报告重算。
+
+    任一处不一致具名列入 problems，ok=False；不采信工件自报
+    verdict，报告经 gate_archive 从记录重算（增量 40 纪律）。
+    """
+    problems: list[str] = []
+    body = {k: v for k, v in artifact.items()
+            if k != "artifact_digest"}
+    if artifact.get("artifact_digest") != canonical_hash(body):
+        problems.append("artifact_digest_mismatch")
+    if artifact.get("protocol_hash") != canonical_hash(
+            artifact.get("protocol")):
+        problems.append("protocol_hash_mismatch")
+    for ep in artifact.get("episodes", []):
+        audit_by_step = {a["step"]: a for a in ep.get("audit_log", [])}
+        for prov in ep.get("provenance", []):
+            for step in prov["steps"]:
+                audit = audit_by_step.get(step["step"])
+                if audit is None:
+                    problems.append(
+                        f"{ep['context']}:step{step['step']}_not_in_audit")
+                elif audit["action"] != step["action"]:
+                    problems.append(
+                        f"{ep['context']}:step{step['step']}_action_mismatch")
+            rec = prov["record"]
+            after = prov["steps"][-1]["after"]
+            nd = rec["non_descendants"]
+            if (nd["target_color"][1] != after["color"]
+                    or nd["target_shape"][1] != after["shape"]
+                    or nd["target_mass"][1] != after["mass"]):
+                problems.append(
+                    f"{ep['context']}:{prov['variable']}"
+                    "_non_descendant_snapshot_mismatch")
+    recomputed = gate_archive(artifact.get("reports", []))
+    if recomputed["do_claims_allowed"] != artifact.get(
+            "o3_gate_archive", {}).get("do_claims_allowed"):
+        problems.append("do_claims_allowed_mismatch")
+    if recomputed["rejected_reports"]:
+        problems.append("reports_rejected_on_recompute")
+    return {"ok": not problems, "problems": problems,
+            "do_claims_allowed": recomputed["do_claims_allowed"]}
+
+
+def write_o3_probe_artifact(artifact: dict,
+                            out_dir: str | Path) -> Path:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / "o3-held-position-probe.json"
+    path.write_text(json.dumps(artifact, ensure_ascii=False, indent=2,
+                               default=str), encoding="utf-8")
     return path
