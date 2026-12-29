@@ -10,6 +10,7 @@ import json
 import math
 import statistics
 import random
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -651,6 +652,100 @@ def write_artifacts(result: dict, out_dir: str | Path) -> Path:
 #   回合审计日志步号与真值快照，工件带整体摘要；
 #   verify_o3_probe_artifact 可独立复核，篡改记录/快照/审计
 #   任一处即点名不一致。合成记录不经此链不算送测证据。
+
+def _probe_binding_status() -> dict:
+    """工件链绑定状态（增量 44，Mlin 审查补述）。
+
+    已关（工件内一致性）：每条 provenance 带 runner_chain
+    （run_id + episode_seed + episode_id/context + 协议哈希 +
+    initial_state_hash + audit_steps + record_digest），verify
+    逐条核对与所在回合/工件一致；同一审计步被两条记录重用
+    （工件内重放）、把记录借到另一回合（跨回合借记录）、
+    报告记录与 provenance 记录集合不一致，均具名拒绝——即使
+    篡改者重算 artifact_digest 也过不了（stated case 钉住）。
+    未关（如实标注）：run_id 为每次运行新生成的随机标识，
+    但无外部运行登记表/签名密钥，整份工件重放冒充新运行、
+    或照抄全部字段并重算所有哈希的伪造，verify 无法区分；
+    绑定只证明工件内一致，不证明来源真实性。关闭须外部
+    登记（run_id 预登记/工件哈希上链式留档），不在有界段内
+    假装解决。
+    """
+    return {
+        "run_id_bound": True,
+        "seed_episode_bound": True,
+        "within_artifact_replay_closed": True,
+        "cross_episode_borrowing_closed": True,
+        "cross_run_replay_registry": "not_implemented_unclosed",
+        "authenticity": "consistency_only_no_secret_or_registry",
+    }
+
+
+def _verify_probe_binding(artifact: dict, artifact_name: str,
+                          problems: list) -> None:
+    """工件链绑定复核（增量 44）：run_id/种子/回合标识逐条核。
+
+    抓三类借用：①记录借到另一回合（chain 的 seed/episode_id
+    与所在回合不符、record context 与回合不符）；②工件内
+    重放（同一审计步被多条 provenance 重用、回合 seed/context
+    重复）；③报告与 provenance 记录集合不一致（报告里塞
+    provenance 没有的记录、或反之）。不依赖 artifact_digest：
+    篡改后重算摘要仍被点名。
+    """
+    run_id = artifact.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        problems.append("run_id_missing")
+    seen_contexts, seen_steps = set(), set()
+    provenance_records = []
+    for ep in artifact.get("episodes", []):
+        context, seed = ep.get("context"), ep.get("seed")
+        if context != f"episode-{seed}":
+            problems.append(f"{context}:episode_id_seed_mismatch")
+        if context in seen_contexts:
+            problems.append(f"{context}:duplicate_episode_replay")
+        seen_contexts.add(context)
+        audit_steps = [a.get("step") for a in ep.get("audit_log", [])]
+        if len(audit_steps) != len(set(audit_steps)):
+            problems.append(f"{context}:duplicate_audit_step")
+        for prov in ep.get("provenance", []):
+            provenance_records.append(prov.get("record"))
+            chain = prov.get("runner_chain") or {}
+            steps = [s.get("step") for s in prov.get("steps", [])]
+            rec = prov.get("record") or {}
+            if (chain.get("artifact") != artifact_name
+                    or chain.get("protocol_id") != artifact.get(
+                        "protocol", {}).get("protocol_id")
+                    or chain.get("protocol_hash") != artifact.get(
+                        "protocol_hash")
+                    or chain.get("run_id") != run_id
+                    or chain.get("episode_seed") != seed
+                    or chain.get("episode_id") != context
+                    or chain.get("initial_state_hash") != ep.get(
+                        "initial_state_hash")
+                    or chain.get("audit_steps") != steps
+                    or chain.get("record_digest") != records_digest(
+                        [rec])):
+                problems.append(f"{context}:runner_chain_mismatch")
+            if prov.get("context") != context or rec.get(
+                    "context") != context:
+                problems.append(
+                    f"{context}:cross_episode_record_borrowing")
+            if rec.get("target") != prov.get("variable"):
+                problems.append(f"{context}:record_variable_mismatch")
+            for step in steps:
+                key = (context, step)
+                if key in seen_steps:
+                    problems.append(
+                        f"{context}:step{step}_replayed_across_records")
+                seen_steps.add(key)
+    report_records = [rec for report in artifact.get("reports", [])
+                      for rec in report.get("records", [])]
+    def _bag(records):
+        return sorted(json.dumps(r, sort_keys=True, ensure_ascii=False)
+                      for r in records)
+    if _bag(provenance_records) != _bag(report_records):
+        problems.append("reports_provenance_record_mismatch")
+
+
 O3_PROBE_PROTOCOL = {
     "protocol_id": "o3-held-position-probe-v1",
     "seeds": [0, 1, 2, 3],
@@ -676,6 +771,10 @@ O3_PROBE_PROTOCOL = {
     "non_descendant_rationale": (
         "env 动作与 R1–R7 只移动物体/切换 held/排延迟，无路径"
         "改写 color/shape/mass"),
+    "runner_chain_fields": [
+        "artifact", "protocol_id", "protocol_hash", "run_id",
+        "episode_seed", "episode_id", "initial_state_hash",
+        "audit_steps", "record_digest"],
     "thresholds": "intervention_consistency.THRESHOLDS 先验线，未改",
 }
 
@@ -739,7 +838,8 @@ def _o3_truth(env: GridWorldEnv, obj_id: int) -> dict:
 
 
 def run_o3_held_position_probe(
-        seeds: Optional[list[int]] = None) -> dict:
+        seeds: Optional[list[int]] = None,
+        run_id: Optional[str] = None) -> dict:
     """held/position 真实送测：记录由 runner 工件链同步产生。
 
     每回合在真实 env（采样规则集照常生效）上执行 lift/drop
@@ -748,6 +848,8 @@ def run_o3_held_position_probe(
     记录照常生成、compliance 按真值计，失败进 provenance。
     """
     seeds = list(O3_PROBE_PROTOCOL["seeds"] if seeds is None else seeds)
+    run_id = run_id or uuid.uuid4().hex
+    protocol_hash = canonical_hash(O3_PROBE_PROTOCOL)
     trials = O3_PROBE_PROTOCOL["trials_per_do_value_per_episode"]
     episodes, held_records, position_records = [], [], []
     for seed in seeds:
@@ -788,11 +890,25 @@ def run_o3_held_position_probe(
                     "target_color": steps[-1]["after"]["color"],
                     "target_shape": steps[-1]["after"]["shape"],
                     "target_mass": steps[-1]["after"]["mass"]})
+            serialized = serialize_record(rec)
             provenance.append({
                 "variable": variable, "context": context,
                 "target_id": target.id,
-                "record": serialize_record(rec), "steps": steps,
-                "outcome_source": "env_truth_snapshot"})
+                "record": serialized, "steps": steps,
+                "outcome_source": "env_truth_snapshot",
+                # 工件链绑定（增量 44 补齐，held/position 此前
+                # 无 runner_chain）：run_id+种子+回合标识逐条绑。
+                "runner_chain": {
+                    "artifact": "o3_held_position_probe",
+                    "protocol_id": O3_PROBE_PROTOCOL["protocol_id"],
+                    "protocol_hash": protocol_hash,
+                    "run_id": run_id,
+                    "episode_seed": seed,
+                    "episode_id": context,
+                    "initial_state_hash": initial_hash,
+                    "audit_steps": [s["step"] for s in steps],
+                    "record_digest": records_digest([serialized]),
+                }})
             return rec
 
         for _ in range(trials):
@@ -834,8 +950,10 @@ def run_o3_held_position_probe(
                evaluate("position", position_records)]
     artifact = {
         "artifact": "o3_held_position_probe",
+        "run_id": run_id,
+        "binding_status": _probe_binding_status(),
         "protocol": dict(O3_PROBE_PROTOCOL),
-        "protocol_hash": canonical_hash(O3_PROBE_PROTOCOL),
+        "protocol_hash": protocol_hash,
         "episodes": episodes,
         "reports": reports,
         "o3_gate_archive": gate_archive(reports),
@@ -861,6 +979,7 @@ def verify_o3_probe_artifact(artifact: dict) -> dict:
     if artifact.get("protocol_hash") != canonical_hash(
             artifact.get("protocol")):
         problems.append("protocol_hash_mismatch")
+    _verify_probe_binding(artifact, "o3_held_position_probe", problems)
     for ep in artifact.get("episodes", []):
         audit_by_step = {a["step"]: a for a in ep.get("audit_log", [])}
         for prov in ep.get("provenance", []):
@@ -958,8 +1077,9 @@ O3_MASS_PROBE_PROTOCOL = {
         "shape/held，position 仅 R4 边沿可移动而资格规则已排除"
         "边沿可达"),
     "runner_chain_fields": [
-        "artifact", "protocol_id", "protocol_hash", "episode_seed",
-        "initial_state_hash", "audit_steps", "record_digest"],
+        "artifact", "protocol_id", "protocol_hash", "run_id",
+        "episode_seed", "episode_id", "initial_state_hash",
+        "audit_steps", "record_digest"],
     "thresholds": "intervention_consistency.THRESHOLDS 先验线，未改",
 }
 
@@ -992,7 +1112,8 @@ def _select_o3_mass_probe_target(env: GridWorldEnv):
     return None
 
 
-def run_o3_mass_probe(seeds: Optional[list[int]] = None) -> dict:
+def run_o3_mass_probe(seeds: Optional[list[int]] = None,
+                      run_id: Optional[str] = None) -> dict:
     """mass 真实送测：记录由 runner 工件链同步产生。
 
     每回合在真实 env（采样规则集照常生效）上执行
@@ -1005,6 +1126,7 @@ def run_o3_mass_probe(seeds: Optional[list[int]] = None) -> dict:
     seeds = list(O3_MASS_PROBE_PROTOCOL["seeds"]
                  if seeds is None else seeds)
     trials = O3_MASS_PROBE_PROTOCOL["trials_per_do_value_per_episode"]
+    run_id = run_id or uuid.uuid4().hex
     protocol_hash = canonical_hash(O3_MASS_PROBE_PROTOCOL)
     episodes, mass_records = [], []
     for seed in seeds:
@@ -1072,7 +1194,9 @@ def run_o3_mass_probe(seeds: Optional[list[int]] = None) -> dict:
                         "protocol_id":
                             O3_MASS_PROBE_PROTOCOL["protocol_id"],
                         "protocol_hash": protocol_hash,
+                        "run_id": run_id,
                         "episode_seed": seed,
+                        "episode_id": context,
                         "initial_state_hash": initial_hash,
                         "audit_steps": [s["step"] for s in steps],
                         "record_digest": records_digest([serialized]),
@@ -1089,6 +1213,8 @@ def run_o3_mass_probe(seeds: Optional[list[int]] = None) -> dict:
     reports = [evaluate("mass", mass_records)]
     artifact = {
         "artifact": "o3_mass_probe",
+        "run_id": run_id,
+        "binding_status": _probe_binding_status(),
         "protocol": dict(O3_MASS_PROBE_PROTOCOL),
         "protocol_hash": protocol_hash,
         "episodes": episodes,
@@ -1117,24 +1243,10 @@ def verify_o3_mass_probe_artifact(artifact: dict) -> dict:
     if artifact.get("protocol_hash") != canonical_hash(
             artifact.get("protocol")):
         problems.append("protocol_hash_mismatch")
+    _verify_probe_binding(artifact, "o3_mass_probe", problems)
     for ep in artifact.get("episodes", []):
         audit_by_step = {a["step"]: a for a in ep.get("audit_log", [])}
         for prov in ep.get("provenance", []):
-            chain = prov.get("runner_chain", {})
-            if chain.get("artifact") != "o3_mass_probe" \
-                    or chain.get("protocol_id") != artifact.get(
-                        "protocol", {}).get("protocol_id") \
-                    or chain.get("protocol_hash") != artifact.get(
-                        "protocol_hash") \
-                    or chain.get("episode_seed") != ep.get("seed") \
-                    or chain.get("initial_state_hash") != ep.get(
-                        "initial_state_hash") \
-                    or chain.get("audit_steps") != [
-                        s["step"] for s in prov["steps"]] \
-                    or chain.get("record_digest") != records_digest(
-                        [prov["record"]]):
-                problems.append(
-                    f"{ep['context']}:runner_chain_mismatch")
             for step in prov["steps"]:
                 audit = audit_by_step.get(step["step"])
                 if audit is None:

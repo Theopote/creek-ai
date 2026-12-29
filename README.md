@@ -294,7 +294,7 @@ python3 decision.py --verify-manifest       # 核验冻结哈希清单
   四维需求账本 Pareto 前沿选择、硬约束先行、余量决定探索幅度、
   消融回退标量；口径以 v1.4 附录 F 节为准、已冻结）。仅仲裁已实现
   的四探索目标，亲和/能力目标与长期冲突触发诊断未实现，O1 未关闭。
-- O2 残差归因可辨识性：modules.StructuralPlasticity.diagnose 处 TODO。
+- O2 残差归因可辨识性：增量 44 已定义（有界段 4/15，tanjie/residual_attribution.py，论证 docs/o2-residual-attribution.md）：四门（分离 TV≥0.50/样本预算/后验≥0.80边际≥0.30/嵌套零模型改善≥0.10 nats）全过才 identified、否则恒 undecided，判别探针电池四探针只用现有动作集、最小 16 次代价 68 在预算内，十对来源签名分离均≥0.65；阈值与签名事前写死未校准（先验线），diagnose 启发式后验按本定义恒 undecided 不得作判定依据，故障注入验证未做，O2 未关闭。同增量工件链绑定补述（Mlin 审查）：held/position 与 mass probe 每条记录带 runner_chain（run_id+种子+回合标识+协议哈希+审计步+记录摘要），跨回合借记录/工件内重放/报告与 provenance 不一致即使重算摘要也具名拒绝；跨运行重放无登记表、binding_status 明示未关。下一项 S10 观察维处置。
 - O3 干预一致性：增量 38 已定义可执行三子测试（可操纵性/
   映射不变性/模块性，阈值事前写死，证据不足永不通过，
   tanjie/intervention_consistency.py，论证

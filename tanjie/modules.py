@@ -1772,8 +1772,10 @@ class StructuralPlasticity(Module):
     情景事件约 1/3 为 toggle）；触发阈值按残差分布证据下调
     （诊断门非提交门，沙盒边际 0.02 不动、不为过而降门）。
     诚实标注：候选结构仅两种、诊断后验仍启发式占位。
-    TODO(O2): 残差归因可辨识性未证明（规格 9.7）；判别性干预未真正
-    执行区分五类来源。
+    TODO(O2): 残差归因可辨识性已定义未验证（规格 9.7，增量 44
+    tanjie/residual_attribution.py 四门判据+判别探针电池）；
+    判别性干预未真正执行、签名未经故障注入校准，本诊断按
+    该定义恒 undecided。
 
     嵌套零模型（增量 7，ntps-proto M6b/M6c，见
     docs/inspiration-ntps.md）：正式归因应先构造嵌套的更简单

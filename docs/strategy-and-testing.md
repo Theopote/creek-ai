@@ -323,3 +323,29 @@ freeze-manifest environment 哈希重登记，协议/附录/正式
 有界计划第 2 节两项完成，下一项 O2 残差归因定义。无新
 调参，累计仍 24/50；门 5 唯一 blocked 仍 R8/封存集
 独立保管方，正式仿真不开跑。
+
+## 19. 增量 44 判断（2026-12-29，O2 定义 + 工件链绑定补述）
+
+**继续，有界段 4/15。** O2 残差归因可辨识性已定义
+（tanjie/residual_attribution.py，论证
+docs/o2-residual-attribution.md）：四门（分离/样本预算/
+后验/嵌套零模型）全过才 identified、否则恒 undecided，
+判别探针电池四探针只用现有动作集、最小 16 次代价 68
+在预算（≤24 次/≤100）内，十对来源签名分离 TV 均
+≥0.65；阈值与签名事前写死、未校准（先验线），现行
+diagnose 启发式按本定义恒 undecided，故障注入验证未做，
+O2 未关闭。Mlin 审查并入工件链绑定补述：held/position
+此前无 runner_chain，现与 mass 同口径每条记录绑
+run_id+种子+回合标识+协议哈希+初始哈希+审计步+记录
+摘要，verify 逐条核对；跨回合借记录、工件内步号重放、
+报告与 provenance 记录集合不一致，即使重算
+artifact_digest 也具名拒绝（stated case 钉住）。补不上
+的如实标注未关：run_id 无外部登记表/签名，整份工件
+重放冒充新运行无法区分，binding_status 明示
+cross_run_replay_registry=not_implemented_unclosed，
+绑定只证明工件内一致、不证明来源真实。协议哈希随
+runner_chain_fields 变更（held 95ea7ae8…、mass
+7472ebac…），旧工件摘要口径作废留痕。下一项：S10
+观察维处置（降级标注已定夺，核正式判定报告口径与
+机检）。无新调参，累计仍 24/50；门 5 唯一 blocked
+仍 R8/封存集独立保管方，正式仿真不开跑。

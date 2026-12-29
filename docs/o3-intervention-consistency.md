@@ -193,3 +193,29 @@ do 接口的设定可靠性/映射稳定/非后代不变（资格范围内），
 context 不变，更不证明 color/shape/hidden 可 do；O3
 未关闭。有界计划第 2 节两项（held/position 送测、条件
 变量真 do）至此完成，下一项 O2 残差归因定义。
+
+## 增量 44：工件链绑定补述（Mlin 审查并入，2026-12-29）
+
+审查指出绑定补述必须补：run_id+种子+回合标识、重放/跨回合
+借记录是否已关，补不上标注未关。核查属实：held/position
+provenance 此前无 runner_chain，两 probe 均无 run_id，
+verify 不查 record context 与所在回合、审计步重用、报告
+记录与 provenance 记录集合一致性。增量 44 补齐：每条记录
+带 runner_chain（artifact、protocol_id/protocol_hash、
+run_id、episode_seed、episode_id、initial_state_hash、
+audit_steps、record_digest），工件顶层带 run_id 与
+binding_status；verify 逐条核对链字段与所在回合/工件一致，
+同一审计步被多条记录重用（工件内重放）、记录借到另一回合
+（跨回合借记录）、报告与 provenance 记录集合不一致，均具名
+拒绝——stated case 证明篡改后重算 artifact_digest 仍被点名。
+协议哈希随 runner_chain_fields 变更：held 95ea7ae8…、
+mass 7472ebac…（旧 fda727aa… 作废）；artifact_digest 含
+run_id、逐运行不同，旧工件摘要 1d75f3fe… 口径作废留痕。
+
+未关（如实标注）：run_id 为每次运行随机生成，但无外部运行
+登记表/签名密钥，整份工件重放冒充新运行、或照抄全部字段
+重算所有哈希的伪造，verify 无法区分；
+binding_status.cross_run_replay_registry=
+not_implemented_unclosed。绑定只证明工件内一致，不证明
+来源真实性；关闭须外部登记（run_id 预登记或工件哈希链式
+留档），有界段内不假装解决。下一项 S10 观察维处置。
