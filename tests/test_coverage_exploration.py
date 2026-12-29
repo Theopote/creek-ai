@@ -157,7 +157,8 @@ class TestCoverageAgentWiring(unittest.TestCase):
 class TestDiagnosisMismatchWarning(unittest.TestCase):
     def test_diagnose_carries_nested_null_state_and_warning(self):
         scm = StructuralCausalModel()
-        scm.residual_history = [2.0] * StructuralPlasticity.PERSISTENCE
+        for _ in range(StructuralPlasticity.PERSISTENCE):
+            scm.record_residual(2.0, "intervention")
         diagnosis = StructuralPlasticity().diagnose(scm, step=50)
         self.assertIsNotNone(diagnosis)
         self.assertEqual(diagnosis.nested_null_check,
@@ -167,7 +168,9 @@ class TestDiagnosisMismatchWarning(unittest.TestCase):
         self.assertIn("失配", diagnosis.mismatch_warning)
 
     def test_sandbox_result_names_nested_null_and_warning(self):
-        events = [{"color": 0, "shape": 0, "mass": mass, "outcome": outcome}
+        events = [{"color": 0, "shape": 0, "mass": mass,
+                   "outcome": outcome, "action": {"type": "push"},
+                   "evidence_source": "intervention"}
                   for mass, outcome in [(1, "1"), (3, "2")] * 30]
         diagnosis = AttributionDiagnosis(
             residual_id="r-test", candidate_causes={"missing_variable": 1.0},

@@ -30,7 +30,8 @@ def _events(feature, n=60):
         v = i % 2
         e = {"color": 0, "shape": 0, "mass": 1,
              "outcome": "2" if v else "1",
-             "action": {"type": "push"}}
+             "action": {"type": "push"},
+             "evidence_source": "intervention"}
         e[feature] = v
         events.append(e)
     return events

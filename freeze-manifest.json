@@ -33,7 +33,7 @@
     },
     "decision_script": {
       "path": "decision.py",
-      "sha256": "9ae7c65c8cb38fb0d6fdbad7f4ffbded9de52cc1b160e7b867cc16461de35fa5"
+      "sha256": "56a79d5619ce3cb6dbce57a4c1a2b80ee703141c758ea617139a5c9565d72575"
     },
     "golden_manifest": {
       "path": "golden/manifest.json",

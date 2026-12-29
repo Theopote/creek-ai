@@ -23,6 +23,7 @@ from .intervention_consistency import (
 from .env import GRID, MAX_STEPS, GridWorldEnv, make_agent_interface
 from .rules import rule_type_diversity
 from .types import Action, canonical_hash
+from .run_registry import register_submission
 from .systems import build_agent
 
 STAGES = ("observe", "intervene", "transfer", "shift")
@@ -177,15 +178,26 @@ def _structural_diagnostics(agent: TanjieAgent, records: list[dict]) -> dict:
         if not c.get("committed"):
             reasons[str(c.get("reason"))] = reasons.get(str(c.get("reason")), 0) + 1
     residuals = agent.scm.residual_history
+    intervention = agent.scm.intervention_residuals()
     return {
         "plasticity_enabled": agent.plasticity.enabled,
         "diagnosis_triggers": len(changes),
         "commits": sum(1 for c in changes if c.get("committed")),
         "rejections_by_reason": reasons,
         "residual_history_len_total": len(residuals),
+        # 残差来源分列（增量 45，S10 诊断先行）：触发只认
+        # intervention，观察/预训练/未标注只登记不提交。
+        "residual_counts_by_source":
+            agent.scm.residual_counts_by_source(),
+        "diagnosis_trigger_source": "intervention_only",
+        "observation_residuals_registered_not_submitted":
+            agent.scm.residual_counts_by_source()["observation"],
         "residual_mean_recent50": (
             statistics.mean(residuals[-50:]) if residuals else None),
         "residual_max_recent50": (max(residuals[-50:]) if residuals else None),
+        "intervention_residual_mean_recent50": (
+            statistics.mean(intervention[-50:])
+            if intervention else None),
         "active_nodes": sorted(agent.scm.active_nodes),
     }
 
@@ -569,6 +581,21 @@ def run_experiment(system: str, master_seed: int = 0,
                 if probe_briers else None)
             entry["probe_count_total"] = sum(
                 e.get("probe_count", 0) for e in episodes)
+            # S10 降级标注机检（增量 45，增量 35 定夺 (b)+(i)）：
+            # 观察维只测先验/预训练存量、不作学习证据、不进六维
+            # 判定；观察残差只登记不触发结构提交。正式判定报告
+            # 引用观察数时必须带此口径（decision.py 同步）。
+            entry["observation_dimension"] = {
+                "s10_status": "downgraded_label_only",
+                "learning_evidence": False,
+                "scope": "prior_or_pretrain_stock_only",
+                "in_six_dimension_verdict": False,
+                "diagnosis_first":
+                    "observation_residuals_registered_not_submitted",
+                "structural_commits_in_observe": sum(
+                    e.get("structural_diagnostics", {}).get(
+                        "commits", 0) for e in episodes),
+            }
         if stage == "shift":
             exposed = [e for e in episodes if e["shift_exposed"]]
             latencies = [e["detection_latency"] for e in exposed
@@ -663,20 +690,24 @@ def _probe_binding_status() -> dict:
     （工件内重放）、把记录借到另一回合（跨回合借记录）、
     报告记录与 provenance 记录集合不一致，均具名拒绝——即使
     篡改者重算 artifact_digest 也过不了（stated case 钉住）。
-    未关（如实标注）：run_id 为每次运行新生成的随机标识，
-    但无外部运行登记表/签名密钥，整份工件重放冒充新运行、
-    或照抄全部字段并重算所有哈希的伪造，verify 无法区分；
-    绑定只证明工件内一致，不证明来源真实性。关闭须外部
-    登记（run_id 预登记/工件哈希上链式留档），不在有界段内
-    假装解决。
+    整份重放（增量 45，Mlin 审查并入）：submit_probe_artifact
+    提交时把 run_id + artifact_digest 登记进 append-only 哈希链
+    登记表（tanjie/run_registry.py），同一 run_id 或同一 digest
+    重复提交具名拒绝——整份照抄、换 run_id 重放、冒用 run_id
+    均过不了。verify 本身保持纯复核不登记（可重复核验）。
+    未关（如实标注）：无签名密钥，伪造工件抢先首次登记仍可
+    入表；登记表整体删除/替换后旧工件可重新登记。登记只
+    证明首次提交唯一性，不证明来源真实性。
     """
     return {
         "run_id_bound": True,
         "seed_episode_bound": True,
         "within_artifact_replay_closed": True,
         "cross_episode_borrowing_closed": True,
-        "cross_run_replay_registry": "not_implemented_unclosed",
-        "authenticity": "consistency_only_no_secret_or_registry",
+        "cross_run_replay_registry":
+            "implemented_submission_registry_duplicate_rejected",
+        "whole_artifact_replay_closed_on_submission": True,
+        "authenticity": "registry_uniqueness_only_no_secret",
     }
 
 
@@ -744,6 +775,32 @@ def _verify_probe_binding(artifact: dict, artifact_name: str,
                       for r in records)
     if _bag(provenance_records) != _bag(report_records):
         problems.append("reports_provenance_record_mismatch")
+
+
+def submit_probe_artifact(artifact: dict,
+                          registry_path=None) -> dict:
+    """提交 probe 工件：先独立复核、再登记 run_id 全局唯一。
+
+    复核不过不登记（坏工件不占 run_id）；复核过但 run_id 或
+    artifact_digest 已登记（整份重放/冒用）抛
+    DuplicateSubmissionError 具名拒绝。返回复核结果 + 登记条目。
+    """
+    name = artifact.get("artifact")
+    if name == "o3_held_position_probe":
+        result = verify_o3_probe_artifact(artifact)
+    elif name == "o3_mass_probe":
+        result = verify_o3_mass_probe_artifact(artifact)
+    else:
+        raise ValueError(f"未知 probe 工件类型: {name!r}，不登记")
+    if not result["ok"]:
+        return {**result, "registered": False,
+                "registry_entry": None}
+    entry = register_submission(
+        artifact.get("run_id"), name,
+        artifact.get("artifact_digest"),
+        protocol_hash=artifact.get("protocol_hash"),
+        registry_path=registry_path)
+    return {**result, "registered": True, "registry_entry": entry}
 
 
 O3_PROBE_PROTOCOL = {

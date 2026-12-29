@@ -119,7 +119,9 @@ class TestComputeMetering(unittest.TestCase):
 
 
 def _events(mass_outcome_pairs, color=0, shape=0):
-    return [{"color": color, "shape": shape, "mass": mass, "outcome": outcome}
+    return [{"color": color, "shape": shape, "mass": mass,
+             "outcome": outcome, "action": {"type": "push"},
+             "evidence_source": "intervention"}
             for mass, outcome in mass_outcome_pairs]
 
 

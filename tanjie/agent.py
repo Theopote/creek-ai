@@ -249,7 +249,8 @@ class TanjieAgent:
                 if feedback.budget_violation:
                     break
                 mark = self.total_compute_energy()
-                self._learn_from(before, obs, action)
+                self._learn_from(before, obs, action,
+                                 residual_source="pretrain")
                 interface.charge_energy(
                     self.total_compute_energy() - mark, "compute")
                 total_steps += 1
@@ -285,7 +286,9 @@ class TanjieAgent:
 
     # ---------- 学习更新 ----------
     def _learn_from(self, before: dict, obs: Observation,
-                    action: Action) -> Optional[dict]:
+                    action: Action,
+                    residual_source: str = "unspecified"
+                    ) -> Optional[dict]:
         """仅从可见观测转移学习（审查修复 3：不读规则触发信息）。
 
         隐藏后验联动观测（增量 9）：其他物体是否同步同向移动 1 格；
@@ -336,7 +339,8 @@ class TanjieAgent:
             b[2], b[3], displacement, linked, mass=b[4],
             obj_id=action.obj_id,
             linkage_observations=linkage_observations,
-            neighbor_present=neighbor_present)
+            neighbor_present=neighbor_present,
+            residual_source=residual_source)
         return {"displacement": displacement, "linked": linked,
                 "residual": residual,
                 "hidden_posterior": self.scm.hidden_posterior_summary(),
@@ -442,7 +446,21 @@ class TanjieAgent:
             charges["compute"] = planning_compute if not feedback.budget_violation else 0.0
             record.update({"action": action.to_dict(), "cost": cost,
                            "done": done, "step_feedback": feedback.to_dict(),
-                           "observe_probe": probe})
+                           "observe_probe": probe,
+                           # S10 降级+诊断先行机检字段（增量 45）：
+                           # 探针真值不回流、本步无观察残差登记，
+                           # 更不触发结构提交；观察维只测先验/
+                           # 预训练存量，不作学习证据。
+                           "observation_dimension": {
+                               "s10_status": "downgraded_label_only",
+                               "learning_evidence": False,
+                               "scope": "prior_or_pretrain_stock_only",
+                               "observation_residual_registered": False,
+                               "observation_residual_reason":
+                                   "probe_truth_not_returned",
+                               "structural_submission_from_observation":
+                                   False},
+                           "structural_change": None})
             return finish(new_obs, trace + ["EVALUATE"])
 
         trace.append("PREDICT")
@@ -599,7 +617,9 @@ class TanjieAgent:
                 **self.coverage.summary()}
         trace.append("ATTRIBUTE")
         post_mark = self.total_compute_energy()
-        learned = self._learn_from(before, new_obs, proposal.action)
+        learned = self._learn_from(
+            before, new_obs, proposal.action,
+            residual_source="intervention")
         if learned is None and proposal.action.type == "toggle":
             # toggle 的结构化预测结果：目标物体即时位移类别（延迟效应另计，TODO）
             # linked 仅由可见观测推断：其他物体位置是否变化
@@ -658,7 +678,12 @@ class TanjieAgent:
                 # 后验剖面摘要进留档（增量 9）：智能体内部状态呈现，
                 # 不进 StepFeedback、不作判定依据。
                 record["hidden_posterior"] = learned["hidden_posterior"]
-            self.episodic.store({"action": proposal.action.to_dict(),
+            self.episodic.store({
+                                 # 增量 45：沙盒证据来源显式登记，
+                                 # 只有 intervention 事件可作结构
+                                 # 提交改善证据（诊断先行 (i)）。
+                                 "evidence_source": "intervention",
+                                 "action": proposal.action.to_dict(),
                                  "prediction": dist, "outcome": cat,
                                  "cost": cost,
                                  "linked_visible": learned["linked"],

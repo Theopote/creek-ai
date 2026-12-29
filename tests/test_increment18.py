@@ -87,7 +87,9 @@ class TestPooledStructuralCandidate(unittest.TestCase):
         for color, outcome in ((0, "1"), (1, "2")):
             for shape in range(3):
                 events += [{"color": color, "shape": shape, "mass": 1,
-                            "outcome": outcome}] * 10
+                            "outcome": outcome,
+                            "action": {"type": "push"},
+                            "evidence_source": "intervention"}] * 10
         scm = StructuralCausalModel()
         for e in events:
             scm.update_from_transition(e["color"], e["shape"],
@@ -110,9 +112,11 @@ class TestPooledStructuralCandidate(unittest.TestCase):
 
     def test_sandbox_excludes_toggle_events(self):
         events = ([{"color": 0, "shape": 0, "mass": 1, "outcome": "1",
-                    "action": {"type": "push"}}] * 30
+                    "action": {"type": "push"},
+                    "evidence_source": "intervention"}] * 30
                   + [{"color": 0, "shape": 0, "mass": 1, "outcome": "0",
-                      "action": {"type": "toggle"}}] * 30)
+                      "action": {"type": "toggle"},
+                      "evidence_source": "intervention"}] * 30)
         train, holdout = StructuralPlasticity._split_events(events)
         self.assertEqual(len(train) + len(holdout), 30)
         self.assertTrue(all(e["outcome"] == "1"
@@ -123,16 +127,23 @@ class TestTriggerEvidence(unittest.TestCase):
     def test_threshold_reachable_and_cooldown_by_residuals(self):
         scm = StructuralCausalModel()
         plasticity = StructuralPlasticity()
-        scm.residual_history = [0.9] * 5
+        # 增量 45：触发只认 intervention 来源残差，显式登记
+        for _ in range(5):
+            scm.record_residual(0.9, "intervention")
         self.assertIsNotNone(plasticity.diagnose(scm, step=10))
         # 尝试后冷却按残差条数：步号重置（新回合）不误 block，
         # 残差未新增 20 条仍冷却
-        plasticity._last_attempt_residual_n = len(scm.residual_history)
+        plasticity._last_attempt_residual_n = len(
+            scm.intervention_residuals())
         self.assertIsNone(plasticity.diagnose(scm, step=0))
-        scm.residual_history += [0.9] * 20
+        for _ in range(20):
+            scm.record_residual(0.9, "intervention")
         self.assertIsNotNone(plasticity.diagnose(scm, step=0))
         # 典型残差水平（试点均值约 0.49）不触发
-        scm.residual_history = [0.49] * 30
+        scm.residual_history = []
+        scm.residual_sources = []
+        for _ in range(30):
+            scm.record_residual(0.49, "intervention")
         plasticity._last_attempt_residual_n = None
         self.assertIsNone(plasticity.diagnose(scm, step=50))
 

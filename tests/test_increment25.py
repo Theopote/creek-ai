@@ -69,7 +69,8 @@ class TestSandboxMatchesLiveForm(unittest.TestCase):
                 "color": 0, "shape": 0, "mass": 1,
                 "outcome": "2" if v else "1",
                 "neighbor_present": v,
-                "action": {"type": "push"}})
+                "action": {"type": "push"},
+                "evidence_source": "intervention"})
         return events
 
     def test_sandbox_no_neighbor_is_marginal(self):

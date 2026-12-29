@@ -61,6 +61,51 @@ CAUSES = ("perception_error", "missing_variable", "wrong_causal_edge",
 IDENTIFIED = "identified"
 UNDECIDED = "undecided"
 
+# 归因判定顺序与判别干预要求（增量 45，Mlin 审查并入，事前
+# 写死；改顺序/改要求 = 改定义，须留痕、依数据改动计调参）：
+# 顺序不可事后重排——先登记与冻结、再完整执行电池、最后按
+# 门序判定；不许边跑边看后验提前停（自适应停会引入选择
+# 偏差），不许挑门过（四门全评、reasons 按门序）。
+DECISION_ORDER = (
+    "1_register_residual_source_intervention_only",
+    "2_freeze_causes_signatures_thresholds_before_probes",
+    "3_execute_full_battery_in_fixed_probe_order_no_peeking",
+    "4_gate_separation",
+    "5_gate_sample_and_budget",
+    "6_gate_nested_null",
+    "7_gate_posterior_and_margin",
+    "8_conclusion_identified_only_if_all_gates_pass",
+    "9_structure_commit_separate_sandbox_never_by_attribution_alone",
+)
+# 电池固定执行序（记录序列须按此分块、不可交错重排）
+BATTERY_ORDER = ("repeat_observe", "same_action_repeat",
+                 "proxy_variation", "cross_object_transfer")
+DISCRIMINATING_INTERVENTION_REQUIREMENTS = {
+    "trigger_source": (
+        "残差触发只认 intervention 来源（S10 诊断先行，"
+        "观察残差只登记不触发归因/提交）"),
+    "freeze_before_probes": (
+        "五类来源、签名、阈值、探针类别在执行前冻结；"
+        "见结果后改签名/阈值/类别属定义变更并计调参"),
+    "battery_order": list(BATTERY_ORDER),
+    "complete_battery_before_evaluation": (
+        "四探针每探针>=4 次全部执行完才评估后验；"
+        "不自适应选探针、不提前停、不边跑边判"),
+    "budget": "总探针<=24 次、总代价<=100（THRESHOLDS）",
+    "record_provenance": (
+        "每条记录须带非空 context（回合/时段原值不合并）；"
+        "无 context 记录不作判别证据"),
+    "gate_order": ["separation", "sample_and_budget",
+                   "nested_null", "posterior_and_margin"],
+    "conclusion_rule": (
+        "四门全过才 identified；任一不过恒 undecided，"
+        "不挑后验最高者冒充结论"),
+    "commit_rule": (
+        "归因结论本身永不直接提交结构；提交仍须干预证据"
+        "沙盒留出验证（增量 45 证据来源门）"),
+    "status": "prior_not_calibrated",
+}
+
 
 @dataclass(frozen=True)
 class Thresholds:
@@ -220,6 +265,9 @@ def design_battery(thresholds: Thresholds = THRESHOLDS) -> dict:
         "min_energy_total": min_cost,
         "within_budget": (min_probes <= thresholds.max_probes
                           and min_cost <= thresholds.max_energy),
+        "decision_order": list(DECISION_ORDER),
+        "discriminating_intervention_requirements":
+            DISCRIMINATING_INTERVENTION_REQUIREMENTS,
         "thresholds": {
             "min_pairwise_tv": thresholds.min_pairwise_tv,
             "min_per_probe": thresholds.min_per_probe,
@@ -242,7 +290,14 @@ def evaluate_attribution(records: list[ProbeRecord],
     """
     counts = Counter()
     total_cost = 0.0
+    order_index = {pid: i for i, pid in enumerate(BATTERY_ORDER)}
+    seen_order: list[int] = []
+    missing_context = 0
     for r in records:
+        if r.probe_id in order_index:
+            seen_order.append(order_index[r.probe_id])
+        if not r.context:
+            missing_context += 1
         if r.probe_id not in PROBES:
             raise ValueError(f"未预注册探针: {r.probe_id}")
         if r.outcome not in PROBES[r.probe_id]["outcomes"]:
@@ -251,6 +306,9 @@ def evaluate_attribution(records: list[ProbeRecord],
         counts[r.probe_id] += 1
         total_cost += PROBES[r.probe_id]["cost"]
 
+    # 门序事前写死（增量 45）：分离 -> 样本/预算（含记录
+    # provenance 与电池执行序）-> 嵌套零模型 -> 后验/边际。
+    # 四门全评，reasons 按此序；不因前门失败跳过后门呈现。
     reasons: list[str] = []
     separation = pairwise_separation()
     inseparable = [pair for pair, v in separation.items()
@@ -269,6 +327,14 @@ def evaluate_attribution(records: list[ProbeRecord],
     if total_cost > thresholds.max_energy:
         reasons.append(
             f"预算门: 总代价 {total_cost} > {thresholds.max_energy}")
+    if missing_context:
+        reasons.append(
+            f"样本门: {missing_context} 条记录缺 context，"
+            "无 provenance 不作判别证据")
+    if seen_order != sorted(seen_order):
+        reasons.append(
+            "样本门: 记录未按电池固定执行序 "
+            f"{list(BATTERY_ORDER)} 分块，顺序事前写死不可重排")
 
     # 签名似然（均匀先验、似然地板）与嵌套零模型（均匀结果）。
     loglik = {c: 0.0 for c in CAUSES}
@@ -290,6 +356,13 @@ def evaluate_attribution(records: list[ProbeRecord],
         ranked = sorted(posterior.items(), key=lambda kv: -kv[1])
         top, margin = ranked[0][0], ranked[0][1] - ranked[1][1]
         null_improvement = (loglik[top] - null_loglik) / len(records)
+        # 门序：嵌套零模型在后验之前（增量 45 写死）——签名
+        # 模型整体失配时先报失配，不让后验高低抢先定性。
+        if null_improvement < thresholds.min_null_improvement:
+            reasons.append(
+                f"嵌套零模型门: 改善 {null_improvement:.3f} nats/条 "
+                f"< {thresholds.min_null_improvement}，签名模型"
+                "整体失配不采信")
         if posterior[top] < thresholds.min_posterior:
             reasons.append(
                 f"后验门: 最高 {top}={posterior[top]:.3f} < "
@@ -298,11 +371,6 @@ def evaluate_attribution(records: list[ProbeRecord],
             reasons.append(
                 f"后验门: 领先边际 {margin:.3f} < "
                 f"{thresholds.min_margin}")
-        if null_improvement < thresholds.min_null_improvement:
-            reasons.append(
-                f"嵌套零模型门: 改善 {null_improvement:.3f} nats/条 "
-                f"< {thresholds.min_null_improvement}，签名模型"
-                "整体失配不采信")
     else:
         reasons.append("样本门: 无探针记录")
 
@@ -319,6 +387,9 @@ def evaluate_attribution(records: list[ProbeRecord],
         "total_cost": total_cost,
         "inseparable_pairs": inseparable,
         "reasons": reasons,
+        "decision_order": list(DECISION_ORDER),
+        "gate_order": ["separation", "sample_and_budget",
+                       "nested_null", "posterior_and_margin"],
         "calibration_status": "signature_prior_not_calibrated",
         "note": ("identified 只表示在预注册签名模型内四门全过；"
                  "签名未经故障注入校准，后验不得作频率解释，"

@@ -312,6 +312,45 @@ def _ablations(archives) -> dict:
     return out
 
 
+def _observation_dimension(archives: dict) -> dict:
+    """观察维降级报告（增量 45，S10 定夺 (b)+(i)）。
+
+    观察维不在六维 DIMENSIONS 内、永不进成立/证伪判定：只测
+    先验/预训练存量（观察期世界静止、探针真值不回流，结构性
+    零信息），原始量并列报告但 learning_evidence=False。正式
+    判定报告引用观察 F1/探针时必须带此口径，不许用干预关
+    成绩掩盖、也不许把观察数刷成学习证据。
+    """
+    per_system = {}
+    for system, runs in sorted(archives.items()):
+        f1s, probes = [], []
+        for run in runs.values():
+            for ep in run["stage_results"].get("observe", []):
+                score = ep.get("rule_statement_score") or {}
+                if _finite(score.get("f1")):
+                    f1s.append(float(score["f1"]))
+                if _finite(ep.get("probe_brier")):
+                    probes.append(float(ep["probe_brier"]))
+        per_system[system] = {
+            "episodes": len(f1s),
+            "rule_statement_f1_mean":
+                statistics.mean(f1s) if f1s else None,
+            "probe_brier_mean":
+                statistics.mean(probes) if probes else None,
+        }
+    return {
+        "s10_status": "downgraded_label_only",
+        "learning_evidence": False,
+        "scope": "prior_or_pretrain_stock_only",
+        "in_six_dimension_verdict": False,
+        "diagnosis_first":
+            "observation_residuals_registered_not_submitted",
+        "per_system": per_system,
+        "note": "观察维原始量只作存量呈现，不进成立/证伪判定，"
+                "不得表述为持续学习证据（增量 35 定夺、45 机检）",
+    }
+
+
 def decide(archives: dict) -> dict:
     dims = {dim: _dimension_verdict(archives, dim) for dim in DIMENSIONS}
     ok = [d for d in dims if dims[d]["status"] == "ok"]
@@ -347,6 +386,7 @@ def decide(archives: dict) -> dict:
             "framework_established": established,
             "falsification": falsification,
             "ablations": _ablations(archives),
+            "observation_dimension": _observation_dimension(archives),
             "conclusion": conclusion,
             "conclusion_note": "六维每维不输且至少两维明显赢才成立；"
                                "缺失维度不判成立；冒烟归档判定不构成证据"}

@@ -24,7 +24,8 @@ def _modal_records(cause, per_probe=4):
     for probe_id in PROBES:
         modal = max(SIGNATURES[cause][probe_id],
                     key=SIGNATURES[cause][probe_id].get)
-        records += [ProbeRecord(probe_id, modal)] * per_probe
+        records += [ProbeRecord(probe_id, modal,
+                                context="episode-0")] * per_probe
     return records
 
 
@@ -99,9 +100,13 @@ class TestArtifactChainBinding(unittest.TestCase):
             status = artifact["binding_status"]
             self.assertTrue(status["within_artifact_replay_closed"])
             self.assertTrue(status["cross_episode_borrowing_closed"])
-            # 跨运行重放无登记表：明示未关，不假装
-            self.assertEqual(status["cross_run_replay_registry"],
-                             "not_implemented_unclosed")
+            # 增量 45：提交登记表已实现，重复提交拒绝；
+            # 无签名、首次伪造仍可入表，如实标注
+            self.assertEqual(
+                status["cross_run_replay_registry"],
+                "implemented_submission_registry_duplicate_rejected")
+            self.assertEqual(status["authenticity"],
+                             "registry_uniqueness_only_no_secret")
             for ep in artifact["episodes"]:
                 for prov in ep["provenance"]:
                     chain = prov["runner_chain"]

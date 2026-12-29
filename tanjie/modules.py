@@ -162,6 +162,10 @@ class StructuralCausalModel(Module):
     HIDDEN_MAX_OBJECTS = 12  # 联合赋值枚举上限 2^12×9 假设
     HIDDEN_MIN_SOFT_COUNT = 2.0  # 隐藏条件软计数达到此量才进预测混合
     LINKAGE_MODES = ("none", "color", "hidden")
+    RESIDUAL_SOURCES = ("intervention", "observation", "pretrain",
+                        "unspecified")
+    # 诊断先行唯一可触发/可作提交证据的残差来源（增量 45）
+    STRUCTURAL_EVIDENCE_SOURCE = "intervention"
     ANCHOR_MODES = ("none", "h1_fast")  # h=1 由锚点定义（见类注释）
 
     def __init__(self, enabled: bool = True,
@@ -212,7 +216,16 @@ class StructuralCausalModel(Module):
         self.toggle_linkage_counts: dict[int, list[int]] = defaultdict(lambda: [0, 0])
         self.provenance: dict[str, str] = {}  # 规律 -> 自验证/观察推断/借入
         self.version = 0
+        # 残差来源登记（增量 45，S10 诊断先行 (i) 只登记不提交）：
+        # residual_history 与 residual_sources 等长平行登记；来源
+        # 只认 intervention/observation/pretrain/unspecified。
+        # 结构诊断触发与沙盒改善证据只认 intervention——观察期
+        # 残差（纯观察无干预证据支撑因果归因）、预训练残差与
+        # 未标注残差一律只登记供呈现、不触发不提交（fail-closed：
+        # 直接给 residual_history 赋值而无来源登记的旧式残差按
+        # unspecified 处理，见 residual_records）。
         self.residual_history: list[float] = []
+        self.residual_sources: list[str] = []
 
     # ---------- 隐藏类别后验（增量 9，ntps-proto M6 剖面思想） ----------
     def reset_hidden_posterior(self) -> None:
@@ -550,9 +563,15 @@ class StructuralCausalModel(Module):
                                mass: Optional[int] = None,
                                obj_id: Optional[int] = None,
                                linkage_observations=(),
-                               neighbor_present: Optional[bool] = None
+                               neighbor_present: Optional[bool] = None,
+                               residual_source: str = "unspecified"
                                ) -> float:
         """参数更新并返回解释残差（预测概率的负对数）。
+
+        residual_source（增量 45）：残差来源登记，缺省
+        unspecified（fail-closed，不触发结构诊断）；智能体干预
+        路径显式传 intervention、预训练路径传 pretrain。观察期
+        若将来有残差通道必须传 observation——只登记不提交。
 
         obj_id/linkage_observations 给定时同步更新隐藏后验剖面
         （增量 9）并按更新后边际软计数隐藏条件分布；残差按更新前
@@ -609,14 +628,55 @@ class StructuralCausalModel(Module):
             self.interaction_counts[
                 (color, shape, int(bool(neighbor_present)))][cat] += 1
         self.provenance[f"displacement[{color},{shape}]"] = "self_verified"
-        self.residual_history.append(residual)
+        self.record_residual(residual, residual_source)
         self._charge("scm_update")
         return residual
 
+    def record_residual(self, residual: float,
+                        source: str = "unspecified") -> None:
+        """登记一条残差及其来源（增量 45，S10 诊断先行）。
+
+        未知来源大声抛错、不静默归类；observation/pretrain/
+        unspecified 只登记供诊断呈现，永不触发结构提交。
+        """
+        if source not in self.RESIDUAL_SOURCES:
+            raise ValueError(f"未登记残差来源: {source!r}，"
+                             f"只认 {self.RESIDUAL_SOURCES}")
+        self.residual_history.append(float(residual))
+        self.residual_sources.append(source)
+
+    def residual_records(self) -> list[tuple[float, str]]:
+        """(残差, 来源) 全登记；无来源登记的残差按 unspecified。
+
+        直接赋值 residual_history（旧测试/外部代码）而未同步
+        residual_sources 时，缺口一律 unspecified——不冒充干预
+        证据（fail-closed）。来源表长于残差表属登记损坏，大声
+        抛错不静默截断。
+        """
+        if len(self.residual_sources) > len(self.residual_history):
+            raise ValueError("residual_sources 长于 residual_history，"
+                             "残差来源登记损坏")
+        sources = list(self.residual_sources) + ["unspecified"] * (
+            len(self.residual_history) - len(self.residual_sources))
+        return list(zip(self.residual_history, sources))
+
+    def intervention_residuals(self) -> list[float]:
+        """仅干预来源残差（结构诊断触发的唯一输入，增量 45）。"""
+        return [r for r, s in self.residual_records()
+                if s == self.STRUCTURAL_EVIDENCE_SOURCE]
+
+    def residual_counts_by_source(self) -> dict:
+        counts = {s: 0 for s in self.RESIDUAL_SOURCES}
+        for _r, s in self.residual_records():
+            counts[s] += 1
+        return counts
+
     def prediction_stability(self, window: int = 20) -> float:
-        if not self.residual_history:
+        # 只认干预残差（增量 45）：观察/预训练/未标注残差不进
+        # 稳态呈现口径，防观察信号冒充干预学习状态。
+        recent = self.intervention_residuals()[-window:]
+        if not recent:
             return 0.5
-        recent = self.residual_history[-window:]
         return 1.0 / (1.0 + sum(recent) / len(recent))
 
     def snapshot(self) -> dict:
@@ -1806,8 +1866,9 @@ class StructuralPlasticity(Module):
     MIN_TRAIN_EVENTS = 10
     MIN_HOLDOUT_EVENTS = 5
     IMPROVEMENT_MARGIN = 0.02  # 留出 log loss 每事件至少改善（nats）
-    # 冷却按残差条数计（增量 18）：旧按回合内 step 计，跨回合
-    # step 重置会误 block 新回合早期诊断。
+    # 冷却按干预残差条数计（增量 18/45）：旧按回合内 step 计，
+    # 跨回合 step 重置会误 block 新回合早期诊断；增量 45 起只数
+    # intervention 来源，观察残差不进冷却计数。
     ATTEMPT_COOLDOWN_RESIDUALS = 20
 
     # 候选形态全集（增量 24 筛选后）：mass 条件/池化（增量 18）
@@ -1832,11 +1893,16 @@ class StructuralPlasticity(Module):
         self.allowed_candidates = allowed_candidates
 
     def diagnose(self, scm: StructuralCausalModel, step: int) -> Optional[AttributionDiagnosis]:
+        # 诊断先行（增量 45，S10 (i)）：触发只看干预来源残差
+        # 的最近 PERSISTENCE 条；观察/预训练/未标注残差再多
+        # 再大也不触发（纯观察残差无干预证据支撑因果归因）。
+        # 冷却同按干预残差条数计，观察残差不消耗/不重置冷却。
+        intervention = scm.intervention_residuals()
         if self._last_attempt_residual_n is not None and \
-                len(scm.residual_history) - self._last_attempt_residual_n \
+                len(intervention) - self._last_attempt_residual_n \
                 < self.ATTEMPT_COOLDOWN_RESIDUALS:
             return None
-        recent = scm.residual_history[-self.PERSISTENCE:]
+        recent = intervention[-self.PERSISTENCE:]
         if len(recent) < self.PERSISTENCE or sum(recent) / len(recent) < self.RESIDUAL_THRESHOLD:
             return None
         self._charge("structural_diagnose")
@@ -1856,13 +1922,17 @@ class StructuralPlasticity(Module):
     def _split_events(events: list[dict]) -> tuple[list[dict], list[dict]]:
         """确定性划分：每 3 个事件第 3 个进留出集，其余训练。
 
-        只用 push 事件（增量 18）：toggle 即时位移多为 0，混入
-        会污染位移条件/池化模型；无 action 字段的构造事件
-        （单元测试 stated case）按 push 口径保留。
+        只用干预来源 push 事件（增量 18/45）：toggle 即时位移
+        多为 0，混入会污染位移条件/池化模型；增量 45 诊断先行
+        ——evidence_source 必须显式为 intervention，观察/预训练/
+        未标注事件不进沙盒训练/留出、不作结构提交改善证据
+        （fail-closed，无 action 字段的旧构造事件亦须显式标注
+        evidence_source 与 action.type=push 才保留）。
         """
         usable = [e for e in events
                   if {"color", "shape", "mass", "outcome"} <= set(e)
-                  and e.get("action", {}).get("type", "push") == "push"]
+                  and e.get("evidence_source") == "intervention"
+                  and e.get("action", {}).get("type") == "push"]
         train = [e for i, e in enumerate(usable) if i % 3 != 2]
         holdout = [e for i, e in enumerate(usable) if i % 3 == 2]
         return train, holdout
@@ -1990,7 +2060,23 @@ class StructuralPlasticity(Module):
         不进比较。数据不足/候选全已激活时 passed=False 并注明
         reason（不收费回滚，由智能体按 reason 区分）。
         """
-        self._last_attempt_residual_n = len(scm.residual_history)
+        self._last_attempt_residual_n = len(scm.intervention_residuals())
+        # 非干预事件具名计数（增量 45）：被沙盒排除多少、什么
+        # 来源，进留档不静默丢弃。
+        excluded_by_source: dict[str, int] = {}
+        for e in episodic_events:
+            src = e.get("evidence_source", "unspecified")
+            if src != "intervention":
+                excluded_by_source[str(src)] = \
+                    excluded_by_source.get(str(src), 0) + 1
+        evidence_note = {
+            "evidence_source_required": "intervention",
+            "excluded_non_intervention_events": sum(
+                excluded_by_source.values()),
+            "excluded_by_source": excluded_by_source,
+            "residual_counts_by_source":
+                scm.residual_counts_by_source(),
+        }
         candidates = [(n, m) for n, m in self.CANDIDATE_FORMS
                       if n not in scm.active_nodes
                       and (self.allowed_candidates is None
@@ -2001,14 +2087,16 @@ class StructuralPlasticity(Module):
             timestamp=diagnosis.timestamp)
         if not candidates:
             proposal.sandbox_validation_result = {
-                "passed": False, "reason": "already_active"}
+                "passed": False, "reason": "already_active",
+                **evidence_note}
             return proposal
         train, holdout = self._split_events(episodic_events)
         if len(train) < self.MIN_TRAIN_EVENTS or \
                 len(holdout) < self.MIN_HOLDOUT_EVENTS:
             proposal.sandbox_validation_result = {
                 "passed": False, "reason": "insufficient_data",
-                "train_n": len(train), "holdout_n": len(holdout)}
+                "train_n": len(train), "holdout_n": len(holdout),
+                **evidence_note}
             return proposal
         self._charge("sandbox_validate")
         baseline = self._holdout_log_loss(train, holdout, mode="marginal")
@@ -2048,7 +2136,8 @@ class StructuralPlasticity(Module):
                 "改善边际为代码层约定、未经模型失配校准；失配下"
                 "相对嵌套零模型的表观改善可能误报（ntps-proto M6c），"
                 "正式判定前须校准阈值。"),
-            "train_n": len(train), "holdout_n": len(holdout)}
+            "train_n": len(train), "holdout_n": len(holdout),
+            **evidence_note}
         if passed:
             # 提交时用全部事件种子分格计数（训练+留出均为智能体
             # 可见数据）；影子计数已同步收集，种子为下限保证。

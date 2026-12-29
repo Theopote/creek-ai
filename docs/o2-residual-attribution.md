@@ -70,3 +70,17 @@ ntps-proto M6b/M6c（见 docs/inspiration-ntps.md），零模型取
   顺序上排在 S10 处置之后、正式判定准备之前评估是否来得及，
   来不及则以「已定义未验证」状态进正式判定报告明示，
   不冒充关闭。
+
+## 增量 45：判定顺序与判别干预要求事前写死（Mlin 审查并入）
+
+`DECISION_ORDER` 九步写死：登记残差来源（只认 intervention
+触发，S10 诊断先行）→ 执行前冻结来源/签名/阈值 → 按电池
+固定序（repeat_observe → same_action_repeat →
+proxy_variation → cross_object_transfer）完整执行、不边跑
+边看后验提前停 → 四门按序判定（分离 → 样本/预算 → 嵌套
+零模型 → 后验/边际，reasons 按门序）→ 全过才 identified
+→ 归因本身永不直接提交结构（提交另走干预证据沙盒）。
+判别干预要求 `DISCRIMINATING_INTERVENTION_REQUIREMENTS`
+机检：每条记录须带非空 context、记录序列须按电池序分块，
+缺 context 或乱序恒 undecided。改顺序/要求属改定义、留痕，
+依数据改动计调参。O2 仍未关闭（故障注入未做）。

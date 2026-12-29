@@ -219,3 +219,16 @@ binding_status.cross_run_replay_registry=
 not_implemented_unclosed。绑定只证明工件内一致，不证明
 来源真实性；关闭须外部登记（run_id 预登记或工件哈希链式
 留档），有界段内不假装解决。下一项 S10 观察维处置。
+
+## 增量 45：整份重放登记关闭（Mlin 审查并入，2026-12-29）
+
+`submit_probe_artifact` 提交时先独立复核、再把 run_id +
+artifact_digest 登记进 append-only 哈希链登记表
+（`tanjie/run_registry.py`，默认 `~/.creek-ai/run-registry.jsonl`，
+`CREEK_AI_RUN_REGISTRY` 可改，文件锁串行化）。同一 run_id
+或同一 digest 重复提交具名拒绝——整份照抄、换 run_id 重放、
+冒用 run_id 均过不了；登记表链断/篡改大声拒绝续写；坏工件
+不登记不占 run_id。`verify_*` 保持纯复核可重复核验。
+边界：无签名密钥，伪造抢先首次登记、登记表整体删除/替换
+仍未关；登记证明首次提交唯一性、不证明来源真实性。
+binding_status 相应更新，O3 未关闭。
